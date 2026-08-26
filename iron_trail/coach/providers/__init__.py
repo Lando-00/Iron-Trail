@@ -7,7 +7,7 @@ abstraction, which lets us swap in mock/real/test providers freely.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 
 Role = Literal["system", "user", "assistant"]
@@ -34,3 +34,22 @@ class Provider(Protocol):
     def chat(self, messages: list[Message], *, timeout: float = 120.0) -> str:
         """Send messages, return the assistant's reply text."""
         ...
+
+
+def chat_with_effort(
+    provider: Any,
+    messages: list[Message],
+    *,
+    timeout: float = 120.0,
+    reasoning_effort: str | None = None,
+) -> str:
+    """Call a provider, asking for a reasoning effort only if it accepts one.
+
+    Effort is a per-call cost lever on the hosted model and meaningless to the
+    mock and Copilot providers. Passing it unconditionally would break local
+    mode, which is the default mode, so the capability is declared rather than
+    assumed.
+    """
+    if reasoning_effort and getattr(provider, "supports_reasoning_effort", False):
+        return provider.chat(messages, timeout=timeout, reasoning_effort=reasoning_effort)
+    return provider.chat(messages, timeout=timeout)

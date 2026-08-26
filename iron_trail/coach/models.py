@@ -44,6 +44,15 @@ MODEL_CATALOG: dict[str, ModelProfile] = {
 # Rejected with 400 by gpt-5.6-luna; kept so tests can assert we never send them.
 LUNA_SUPPORTED_EFFORTS = ("none", "low", "medium", "high", "xhigh")
 
+# What a single call may ask for. `xhigh` is deliberately excluded: reasoning
+# tokens draw from the same output budget as the reply, and this repository has
+# three separate records of reasoning consuming the whole budget and returning
+# no assistant text — a failure that still bills. Raising effort without raising
+# the ceiling is a measured experiment, not a default.
+PER_CALL_REASONING_EFFORTS = frozenset(
+    effort for effort in LUNA_SUPPORTED_EFFORTS if effort != "xhigh"
+)
+
 REVIEW_DEPLOYMENT_ENV = "IRONTRAIL_AI_REVIEW_DEPLOYMENT"
 CHAT_DEPLOYMENT_ENV = "IRONTRAIL_AI_CHAT_DEPLOYMENT"
 FALLBACK_DEPLOYMENT_ENV = "IRONTRAIL_AZURE_OPENAI_DEPLOYMENT"

@@ -197,3 +197,23 @@ def test_foundry_provider_tracks_usage_before_empty_response_error() -> None:
     assert provider.last_usage == TokenUsage(111, 300)
     assert provider.last_request_id == "request-empty"
     assert provider.last_response_id == "completion-empty"
+
+
+@pytest.mark.parametrize(
+    ("configured_effort", "supported"),
+    [("high", True), ("low", True), ("minimal", False), ("", False)],
+)
+def test_per_call_effort_is_offered_only_where_the_model_accepts_it(
+    configured_effort: str, supported: bool
+) -> None:
+    """Support belongs to the model, not to this class. gpt-5 deployments pin
+    'minimal' because anything higher burns their whole output budget, and
+    Claude and gpt-4.1 have no such field at all."""
+    provider = AzureFoundryProvider(
+        endpoint="https://example.openai.azure.com",
+        deployment="a-deployment",
+        client=FakeClient(),
+        reasoning_effort=configured_effort,
+    )
+
+    assert provider.supports_reasoning_effort is supported

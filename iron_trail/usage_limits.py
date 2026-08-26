@@ -14,7 +14,7 @@ import streamlit as st
 
 from . import runtime
 from .cloud_storage import azure_table_client
-from .coach.providers import Message, Provider, TokenUsage
+from .coach.providers import Message, Provider, TokenUsage, chat_with_effort
 
 if TYPE_CHECKING:
     from .coach.models import ModelProfile
@@ -551,7 +551,18 @@ class LimitedProvider:
         )
         self.last_usage: TokenUsage | None = None
 
-    def chat(self, messages: list[Message], *, timeout: float = 120.0) -> str:
+    @property
+    def supports_reasoning_effort(self) -> bool:
+        """Declared by the wrapped provider — the ledger adds no capability."""
+        return bool(getattr(self.provider, "supports_reasoning_effort", False))
+
+    def chat(
+        self,
+        messages: list[Message],
+        *,
+        timeout: float = 120.0,
+        reasoning_effort: str | None = None,
+    ) -> str:
         input_tokens = estimate_tokens(messages)
         reservation = self.limiter.reserve(
             self.user_id,
@@ -561,7 +572,12 @@ class LimitedProvider:
             policy=self.policy,
         )
         try:
-            response = self.provider.chat(messages, timeout=timeout)
+            response = chat_with_effort(
+                self.provider,
+                messages,
+                timeout=timeout,
+                reasoning_effort=reasoning_effort,
+            )
         except Exception as exc:
             self._record_failure(reservation, exc)
             raise

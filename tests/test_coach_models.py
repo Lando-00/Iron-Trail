@@ -124,9 +124,10 @@ def test_with_prices_keeps_every_other_limit() -> None:
     assert swapped.global_monthly_cost_eur == base.global_monthly_cost_eur
 
 
-def test_every_starter_prompt_is_answerable_from_the_chat_context() -> None:
+def test_every_starter_prompt_is_answerable_from_the_orientation_payload() -> None:
     """A starter that returns "that isn't in the summary" is worse than none.
-    Each prompt must map to a field build_chat_context actually provides."""
+    Each prompt must map to a field the orientation payload actually provides,
+    since a starter is asked before the coach has retrieved anything."""
     source = (
         pathlib.Path(__file__).parents[1] / "pages" / "6_💬_Coach.py"
     ).read_text(encoding="utf-8")
@@ -137,16 +138,16 @@ def test_every_starter_prompt_is_answerable_from_the_chat_context() -> None:
 
     supported = {
         "consistent": "session_count_30d",
-        "strongest": "exercise_catalog",
+        "strongest": "strongest_lifts",
         "streak": "current_streak_days",
         "stalling": "plateau_watch",
     }
 
     for starter in starters:
         matched = [key for key in supported if key in starter.lower()]
-        assert matched, f"starter not grounded in the chat context: {starter!r}"
+        assert matched, f"starter not grounded in the orientation payload: {starter!r}"
 
     frame = ingest.load_and_clean(config.SAMPLE_CSV, body_weight_kg=84.0)
-    context = coach_chat.build_chat_context(frame)
+    orientation = coach_chat.build_orientation_payload(frame)
     for field in supported.values():
-        assert field in context, f"chat context is missing {field}"
+        assert field in orientation, f"orientation payload is missing {field}"
