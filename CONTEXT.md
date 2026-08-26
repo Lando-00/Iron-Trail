@@ -68,9 +68,10 @@ bounded dashboard views, and optional Markdown writeback to an Obsidian Vault.
   holds for Coach review and Coach chat alike.
 - **Structured data** is the machine-derived fields of a set: exercise name,
   weight, reps, set type, set order, and dates. **Free text** is what a human
-  typed: workout titles and descriptions, and exercise notes. Structured data
-  may reach the model. Free text may not, and is treated as untrusted input
-  wherever it is handled.
+  typed: workout titles and descriptions, and exercise notes. In **Coach chat**,
+  structured data may reach the model and free text may not. **Coach review**
+  currently includes workout titles in its session list and is not yet held to
+  this rule. Free text is treated as untrusted input wherever it is handled.
 
 ## Locked project shape
 
