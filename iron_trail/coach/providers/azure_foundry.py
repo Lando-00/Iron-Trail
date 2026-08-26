@@ -9,6 +9,8 @@ from ... import runtime
 from ...cloud_storage import azure_credential
 from . import Message, TokenUsage
 
+_PER_CALL_REASONING_EFFORTS = frozenset({"none", "low", "medium", "high"})
+
 
 class EmptyAssistantResponseError(RuntimeError):
     """Raised when Foundry completes a request without assistant text."""
@@ -60,7 +62,20 @@ class AzureFoundryProvider:
         self.last_request_id: str | None = None
         self.last_response_id: str | None = None
 
-    def chat(self, messages: list[Message], *, timeout: float = 120.0) -> str:
+    def chat(
+        self,
+        messages: list[Message],
+        *,
+        timeout: float = 120.0,
+        reasoning_effort: str | None = None,
+    ) -> str:
+        if reasoning_effort is not None:
+            reasoning_effort = reasoning_effort.strip()
+            if reasoning_effort not in _PER_CALL_REASONING_EFFORTS:
+                supported = ", ".join(sorted(_PER_CALL_REASONING_EFFORTS))
+                raise ValueError(
+                    f"reasoning_effort must be one of: {supported}; xhigh is not enabled"
+                )
         request_messages = [
             {"role": message.role, "content": message.content} for message in messages
         ]
@@ -73,8 +88,11 @@ class AzureFoundryProvider:
                 "messages": request_messages,
                 "max_completion_tokens": self.max_output_tokens,
             }
-            if self.reasoning_effort:
-                request["reasoning_effort"] = self.reasoning_effort
+            effective_reasoning_effort = (
+                self.reasoning_effort if reasoning_effort is None else reasoning_effort
+            )
+            if effective_reasoning_effort:
+                request["reasoning_effort"] = effective_reasoning_effort
             response = self._client.with_options(timeout=timeout).chat.completions.create(
                 **request
             )
