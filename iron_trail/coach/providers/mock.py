@@ -5,8 +5,9 @@ prompt so different review-kinds produce noticeably different stubs.
 """
 from __future__ import annotations
 
-from . import Message, TokenUsage
+from collections.abc import Sequence
 
+from . import Message, TokenUsage
 
 _WEEKLY_STUB = """\
 ## This Week
@@ -68,7 +69,18 @@ class MockProvider:
     name = "mock"
     last_usage: TokenUsage | None = None
 
+    def __init__(self, replies: Sequence[str] | None = None) -> None:
+        self._scripted_replies = iter(replies) if replies is not None else None
+        self.call_count = 0
+
     def chat(self, messages: list[Message], *, timeout: float = 120.0) -> str:
+        self.call_count += 1
+        if self._scripted_replies is not None:
+            try:
+                return next(self._scripted_replies)
+            except StopIteration as exc:
+                raise RuntimeError("Mock provider scripted replies exhausted.") from exc
+
         sys_prompt = next((m.content for m in messages if m.role == "system"), "")
         if "monthly" in sys_prompt.lower():
             return _MONTHLY_STUB
