@@ -203,3 +203,96 @@ def test_an_empty_frame_answers_without_querying() -> None:
     answer = coach_chat.answer_chat_turn(pd.DataFrame(), "how am I doing?", provider=provider)
 
     assert answer == "You have not logged anything yet."
+
+
+def test_asking_for_a_best_and_its_date_reaches_the_answer_pass(
+    frame: pd.DataFrame,
+) -> None:
+    """The first deflection in the originating transcript: "the summary doesn't
+    include the actual PR value"."""
+    provider = RecordingProvider(
+        [
+            batch({"query": "pr_timeline", "arguments": {"exercise": "Bench Press (Barbell)"}}),
+            "Your best bench is 110 kg, set on 6 May.",
+        ]
+    )
+
+    coach_chat.answer_chat_turn(
+        frame, "what is my best bench press and when did I set it?", provider=provider
+    )
+
+    answer_prompt = provider.prompt(1)
+    assert "110.0" in answer_prompt
+    assert "2026-05-06" in answer_prompt
+
+
+def test_asking_what_reps_ive_been_doing_reaches_the_answer_pass(
+    frame: pd.DataFrame,
+) -> None:
+    provider = RecordingProvider(
+        [
+            batch(
+                {
+                    "query": "exercise_sets",
+                    "arguments": {"exercise": "Bench Press (Barbell)", "sessions": 2},
+                }
+            ),
+            "You have been doing threes of eight at 82.5 kg.",
+        ]
+    )
+
+    coach_chat.answer_chat_turn(
+        frame, "what reps have I been doing on bench press?", provider=provider
+    )
+
+    answer_prompt = provider.prompt(1)
+    assert '"weight_kg": 82.5' in answer_prompt
+    assert '"set_order"' in answer_prompt
+
+
+def test_asking_whether_a_lift_is_trained_fresh_reaches_the_answer_pass(
+    frame: pd.DataFrame,
+) -> None:
+    provider = RecordingProvider(
+        [
+            batch(
+                {
+                    "query": "session_placement",
+                    "arguments": {"exercise": "Incline Bench Press (Dumbbell)"},
+                }
+            ),
+            "You train inclines third, after overhead press.",
+        ]
+    )
+
+    coach_chat.answer_chat_turn(
+        frame, "am I doing incline dumbbell press fresh or fatigued?", provider=provider
+    )
+
+    answer_prompt = provider.prompt(1)
+    assert '"position": 3' in answer_prompt
+    assert "Overhead Press (Barbell)" in answer_prompt
+
+
+def test_asking_about_one_lift_can_surface_the_related_training(
+    frame: pd.DataFrame,
+) -> None:
+    """"Ask about my bench and hear about my other pressing work too"."""
+    provider = RecordingProvider(
+        [
+            batch(
+                history_request("Bench Press (Barbell)"),
+                {
+                    "query": "related_exercises",
+                    "arguments": {"exercise": "Bench Press (Barbell)"},
+                },
+            ),
+            "Your bench is up, and your incline work has followed it.",
+        ]
+    )
+
+    coach_chat.answer_chat_turn(frame, "how is my bench going?", provider=provider)
+
+    answer_prompt = provider.prompt(1)
+    assert "Incline Bench Press (Dumbbell)" in answer_prompt
+    assert '"grouped_by": "movement_pattern"' in answer_prompt

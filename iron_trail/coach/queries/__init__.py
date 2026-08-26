@@ -36,12 +36,13 @@ class QueryArgumentError(Exception):
 @dataclass(frozen=True)
 class Argument:
     name: str
-    kind: Literal["exercise", "int"]
+    kind: Literal["exercise", "int", "choice"]
     description: str
     required: bool = True
-    default: int | None = None
+    default: int | str | None = None
     minimum: int = 1
     maximum: int = 24
+    choices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ def menu() -> list[dict[str, Any]]:
                     "required": argument.required,
                     "default": argument.default,
                     "description": argument.description,
+                    **({"choices": list(argument.choices)} if argument.choices else {}),
                 }
                 for argument in definition.arguments
             ],
@@ -99,6 +101,18 @@ def _coerce_int(argument: Argument, raw: Any) -> int:
             f"{argument.name} must be a whole number, got {raw!r}.",
         ) from exc
     return max(argument.minimum, min(argument.maximum, value))
+
+
+def _coerce_choice(argument: Argument, raw: Any) -> str:
+    value = raw.strip() if isinstance(raw, str) else raw
+    if value not in argument.choices:
+        allowed = ", ".join(argument.choices)
+        raise QueryArgumentError(
+            "invalid_argument",
+            f"{argument.name} must be one of: {allowed}; got {raw!r}.",
+            argument.choices,
+        )
+    return value
 
 
 def _coerce_exercise(argument: Argument, raw: Any, exercises: list[str]) -> str:
@@ -132,6 +146,8 @@ def _validate(
         raw = arguments[argument.name]
         if argument.kind == "int":
             values[argument.name] = _coerce_int(argument, raw)
+        elif argument.kind == "choice":
+            values[argument.name] = _coerce_choice(argument, raw)
         else:
             values[argument.name] = _coerce_exercise(argument, raw, exercises)
     return values
@@ -234,3 +250,7 @@ def run_batch(
 # Registered queries. One line per query; a ticket adding a query adds a module
 # and an import here, and touches nothing else.
 from . import history as _history  # noqa: F401
+from . import placement as _placement  # noqa: F401
+from . import prs as _prs  # noqa: F401
+from . import related as _related  # noqa: F401
+from . import sets as _sets  # noqa: F401
