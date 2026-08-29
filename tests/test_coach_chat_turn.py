@@ -296,3 +296,53 @@ def test_asking_about_one_lift_can_surface_the_related_training(
     answer_prompt = provider.prompt(1)
     assert "Incline Bench Press (Dumbbell)" in answer_prompt
     assert '"grouped_by": "movement_pattern"' in answer_prompt
+
+
+def test_a_resolved_name_is_declared_to_the_answer_pass(frame: pd.DataFrame) -> None:
+    """The user should be able to tell they were understood, and a wrong
+    interpretation should be visible rather than silently answered."""
+    provider = RecordingProvider(
+        [batch(history_request("romanian deadlift")), "Your Romanian deadlift is climbing."]
+    )
+
+    coach_chat.answer_chat_turn(frame, "how are my rdls?", provider=provider)
+
+    answer_prompt = provider.prompt(1)
+    assert '"resolved_from"' in answer_prompt
+    assert '"romanian deadlift"' in answer_prompt
+    assert "Romanian Deadlift (Barbell)" in answer_prompt
+
+
+def test_a_miss_and_a_hit_come_back_together_without_another_call(
+    frame: pd.DataFrame,
+) -> None:
+    """An unknown name is not something the model needs another turn to fix —
+    it is a fact the user should hear, delivered alongside the results."""
+    provider = RecordingProvider(
+        [
+            batch(history_request("Squat (Barbell)"), history_request("Sissy Curl")),
+            "Your squat is fine; you have never logged a sissy curl.",
+        ]
+    )
+
+    coach_chat.answer_chat_turn(
+        frame, "how are my squats and my sissy curls?", provider=provider
+    )
+
+    assert len(provider.calls) == 2, "a miss must not cost an extra provider call"
+    answer_prompt = provider.prompt(1)
+    assert "unknown_exercise" in answer_prompt
+    assert '"did_you_mean"' in answer_prompt
+    assert "136.2" in answer_prompt, "the successful query still answers"
+
+
+def test_a_lift_that_was_never_logged_offers_alternatives(frame: pd.DataFrame) -> None:
+    provider = RecordingProvider(
+        [batch(history_request("Sissy Curl")), "You have never logged that lift."]
+    )
+
+    coach_chat.answer_chat_turn(frame, "how is my sissy curl?", provider=provider)
+
+    answer_prompt = provider.prompt(1)
+    assert "No logged exercise matches" in answer_prompt
+    assert "Bicep Curl (Dumbbell)" in answer_prompt

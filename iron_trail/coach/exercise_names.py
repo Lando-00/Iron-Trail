@@ -67,32 +67,90 @@ def find_mentioned_exercises(question: str, exercises: list[str]) -> list[str]:
     return [exercise for score, _, exercise in scored[:MAX_MATCHES] if score == best]
 
 
+def _terms(text: str) -> set[str]:
+    return {_singular(word) for word in _words(text)}
+
+
+def _distinctive(exercise: str) -> set[str]:
+    terms = _terms(exercise)
+    return (terms - _GENERIC_TERMS) or terms
+
+
+def _normalise(name: str) -> str:
+    return " ".join(_words(name))
+
+
 def resolve_exercise(name: str, exercises: list[str]) -> str | None:
-    """The logged exercise a query argument refers to, or None."""
-    wanted = " ".join(_words(name))
+    """The logged exercise a model-requested name refers to, or None.
+
+    This resolves a name the model asked for, not an intent guessed from the
+    user's question. Two passes:
+
+    1. the same name, ignoring case, punctuation and word order;
+    2. a name whose every word the exercise contains, preferring the exercise
+       the request describes most completely — "romanian deadlifts" is a
+       Romanian Deadlift (Barbell), and "deadlift" is the plain deadlift rather
+       than the Romanian one, because it names that lift in full.
+
+    Equipment words narrow but never rank. Naming equipment is a sign the model
+    meant a whole catalogue name, so such a request must match a lift exactly:
+    "Bench Press (Dumbbell)" is a miss for someone who logs the barbell bench
+    and an incline dumbbell press, rather than quietly becoming the incline.
+    A bare "bench" still finds the barbell one.
+
+    There is deliberately no fuzzy-spelling pass. Real exercise names differ by
+    a single word that is not a typo — incline and decline, wide and close grip,
+    abduction and adduction, knee and leg raise — and a character-similarity
+    threshold loose enough to fix "Bench Pres" also turns a decline question
+    into incline figures. A misspelling comes back as a miss carrying near
+    matches, which the model can state and the user can correct. Answering
+    confidently about the wrong lift is the failure this design exists to avoid.
+    """
+    wanted = _normalise(name)
     if not wanted:
         return None
+
     for exercise in exercises:
-        if " ".join(_words(exercise)) == wanted:
+        if _normalise(exercise) == wanted:
             return exercise
-    matches = find_mentioned_exercises(name, exercises)
-    return matches[0] if matches else None
+
+    asked = _terms(name)
+    if not asked:
+        return None
+
+    contained = [
+        (len(_distinctive(exercise) - asked), exercise)
+        for exercise in exercises
+        if asked <= _terms(exercise)
+    ]
+    if not contained:
+        return None
+    contained.sort()
+    fewest_extra = contained[0][0]
+    if fewest_extra and asked & _GENERIC_TERMS:
+        return None
+    if sum(1 for extra, _ in contained if extra == fewest_extra) > 1:
+        return None
+    return contained[0][1]
 
 
 def near_matches(name: str, exercises: list[str]) -> list[str]:
     """Suggestions for a name that did not resolve.
 
-    An unresolvable name must come back as "no such exercise, did you mean X"
-    rather than an empty gap, so this falls back to a shared-word match when
-    nothing is textually close.
+    A miss must come back as "no such exercise, did you mean X" rather than an
+    empty gap, and the suggestion has to be the plausible one: ranked on shared
+    words first, then on spelling, so a misspelt lift the user does train is
+    offered ahead of an unrelated one that merely sorts earlier.
     """
-    close = difflib.get_close_matches(name, exercises, n=MAX_MATCHES, cutoff=0.5)
-    if close:
-        return close
-    asked = {_singular(word) for word in _words(name)} - _GENERIC_TERMS
-    shared = [
-        exercise
+    asked = _terms(name)
+    wanted = _normalise(name)
+    scored = [
+        (
+            -len(asked & _terms(exercise)),
+            -difflib.SequenceMatcher(None, wanted, _normalise(exercise)).ratio(),
+            exercise,
+        )
         for exercise in exercises
-        if asked & {_singular(word) for word in _words(exercise)}
     ]
-    return shared[:MAX_MATCHES]
+    scored.sort()
+    return [exercise for _, _, exercise in scored[:MAX_MATCHES]]

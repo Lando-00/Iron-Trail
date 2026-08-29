@@ -195,7 +195,34 @@ def run_query(
                 "did_you_mean": exc.did_you_mean,
             },
         }
-    return {"query": definition.name, "arguments": values, "result": result}
+
+    answer: dict[str, Any] = {
+        "query": definition.name,
+        "arguments": values,
+        "result": result,
+    }
+    resolved_from = _resolutions(definition, request["arguments"], values)
+    if resolved_from:
+        answer["resolved_from"] = resolved_from
+    return answer
+
+
+def _resolutions(
+    definition: QueryDefinition, requested: Mapping[str, Any], values: Mapping[str, Any]
+) -> dict[str, str]:
+    """Arguments whose name the surface had to interpret.
+
+    A user who says "rdls" should be able to tell they were understood, and a
+    wrong interpretation should be visible rather than silently answered.
+    """
+    changed: dict[str, str] = {}
+    for argument in definition.arguments:
+        if argument.kind != "exercise" or argument.name not in values:
+            continue
+        raw = requested.get(argument.name)
+        if isinstance(raw, str) and raw.strip() != values[argument.name]:
+            changed[argument.name] = raw.strip()
+    return changed
 
 
 def run_batch(
