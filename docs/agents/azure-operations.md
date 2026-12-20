@@ -1,7 +1,7 @@
 # Azure Operations
 
 IronTrail's private beta is deployed with Azure Developer CLI and Bicep from
-`feature/azure-hosting`. The Foundry account and model deployments already
+`main` after separate deployment approval. The Foundry account and model deployments already
 exist; the application templates consume them rather than taking ownership of
 their lifecycle.
 

@@ -6,8 +6,8 @@ making a change.
 
 ## Operating rules
 
-- `feature/azure-hosting` is the active, de-facto trunk branch. `main` lags
-  significantly behind it and should not be assumed current.
+- Base new work on `main`, including Azure changes. For ongoing Coach work
+  on issue #3, use the existing `feature/coach-data-harness` checkout.
 - There is no CI. `pytest` and `ruff` runs are local-only validation gates.
   Ruff has a pre-existing non-zero baseline of errors across the repo — check
   that files you touched don't add new violations rather than mass-reformatting
