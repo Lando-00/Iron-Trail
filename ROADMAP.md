@@ -48,7 +48,7 @@ export buttons (Save to Vault · Download .md · PDF · Copy).
     prose from the LLM).
   - 🗓️ **Monthly** — same but over a 4-week window, with per-exercise
     1RM trajectory and archetype mix.
-  - 💬 **Ask Your Data** — multi-turn chat scoped to the loaded CSV,
+  - 💬 **Ask Coach** — multi-turn chat scoped to the loaded CSV,
     8-turn history cap.
   - 🎭 **Settings** — personality preset + provider status.
 - **Provider** — official `github-copilot-sdk` Python package, wrapping the
@@ -92,6 +92,35 @@ Triggered when CSV re-export becomes the actual blocker.
 - **Strength Standards percentile** — join e1RM × bodyweight × sex against
   the public [Symmetric Strength](https://symmetricstrength.com/) tables so
   every lift gets a "you're in the top X% for your bracket" badge.
+
+## Private Azure beta — Invite-only deployed
+
+The hosted path keeps the local app intact and adds a separate cloud mode:
+
+- Stage C began with owner-only Microsoft Easy Auth and an owner-bound
+  bootstrap code. Stage C2 now enables Microsoft and Google with hashed,
+  single-use tester invitations.
+- Uploads automatically replace the signed-in user's one saved dataset by
+  default; configuration can restore the session-only/explicit-save flow.
+- 30-day raw and 60-day normalized active retention, plus export/delete
+  controls and seven-day privileged Blob recovery.
+- A managed-identity Microsoft Foundry provider with per-user allowances and
+  a global monthly hard cap. Local mode continues using Copilot.
+- Container Apps Consumption with scale-to-zero and one maximum replica while
+  Streamlit state remains process-local.
+- Docker, AZD, Bicep, monitoring, RBAC, lifecycle, and budget definitions.
+- A **Private Beta in Progress** anonymous landing screen with accessible
+  fireworks and a server-seeded discovery sequence that reveals sign-in
+  without weakening the Easy Auth or application authorization boundary.
+
+Stage C2 is deployed and live-tested at the Azure-provided URL with one
+Microsoft owner, one invited Google member, a five-user ceiling, and zero
+unused invites. Persistence, export, delete-selected, Delete All, lifecycle
+recovery, Foundry, monitoring, RBAC, and cost guardrails have passed. Basic
+cross-account visibility isolation is owner-accepted: the Google member could
+not see the owner's saved data. The larger synthetic
+list/load/cache/export/delete and suspend/restore matrix remains optional
+expanded hardening and is not represented as completed evidence.
 
 ## Other ideas
 

@@ -1,13 +1,12 @@
 """Per-exercise estimated 1RM (e1RM) progression."""
 from __future__ import annotations
 
-from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from iron_trail import analytics, config, metrics, sidebar, theme, ui
+from iron_trail import analytics, metrics, posters, sidebar, theme, ui
 
 ui.setup_page("Strength · IronTrail", "💪")
 
@@ -53,7 +52,7 @@ if ps is not None:
         "regressing": "warning",
         "new": "info",
     }[ps.status]
-    ui.callout(kind, f"<strong>{exercise}</strong> — {ps.message}")
+    ui.callout(kind, f"{exercise} — {ps.message}")
 
 # Main chart
 session_data["date"] = pd.to_datetime(session_data["workout_date"])
@@ -110,8 +109,9 @@ if show_forecast:
             hoverinfo="skip", name="Forecast CI", showlegend=False,
         )
 
-fig.update_layout(height=440, xaxis_title="Date", yaxis_title="e1RM (kg)")
-st.plotly_chart(fig, use_container_width=True)
+fig.update_layout(xaxis_title="Date")
+st.caption("e1RM in kg — estimated one-rep max per session.")
+ui.plotly_chart(fig, "e1rm", size="tall", date_axis=True)
 
 first = session_data["e1rm_kg"].iloc[0]
 last = session_data["e1rm_kg"].iloc[-1]
@@ -125,9 +125,6 @@ c4.metric("Change since first", f"{last - first:+.1f} kg")
 
 # =====================================================================
 # PR Poster
-# =====================================================================
-from iron_trail import posters
-
 ui.section_title("📸 PR Poster")
 
 prs_for_ex = posters.find_recent_prs(df)
@@ -170,4 +167,4 @@ if show_yoy:
         delta = yoy["current_delta"]
         kind = "success" if delta > 0 else "warning" if delta < 0 else "info"
         sign = "+" if delta > 0 else ""
-        ui.callout(kind, f"<strong>You vs same point last year:</strong> {sign}{delta:.1f} kg")
+        ui.callout(kind, f"You vs same point last year: {sign}{delta:.1f} kg")

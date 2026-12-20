@@ -6,20 +6,30 @@ Obsidian vault (or downloading as Markdown / PDF) is one click away.
 """
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
 from datetime import date, timedelta
 from pathlib import Path
 
-import pandas as pd
 import streamlit as st
 
-from iron_trail import sidebar, ui
-from iron_trail.coach import prompts, render, summary
-from iron_trail.coach.export.vault import save_weekly_review, save_monthly_review
+from iron_trail import auth, runtime, sidebar, ui
+from iron_trail.coach import models, prompts, render, summary
+from iron_trail.coach.export.vault import save_monthly_review, save_weekly_review
 from iron_trail.coach.providers import Message
 from iron_trail.coach.providers.mock import MockProvider
+from iron_trail.usage_limits import (
+    CallKind,
+    LimitedProvider,
+    UsageLimiter,
+    UsageLimitExceeded,
+    UsageRepositoryError,
+    get_usage_repository,
+)
 
 ui.setup_page("Coach · IronTrail", "💬")
+logger = logging.getLogger("iron_trail.coach.page")
 
 
 with st.sidebar:
@@ -27,17 +37,103 @@ with st.sidebar:
 
 
 @st.cache_resource(show_spinner=False)
-def _get_real_provider():
+def _get_copilot_provider():
     # Cached so the Copilot CLI server isn't re-spawned on every Streamlit rerun.
     from iron_trail.coach.providers.copilot import CopilotProvider
 
     return CopilotProvider()
 
 
-def get_provider():
+def _get_foundry_provider(profile):
+    from iron_trail.coach.providers.azure_foundry import AzureFoundryProvider
+
+    return AzureFoundryProvider(
+        deployment=profile.deployment,
+        # "" means "send no reasoning_effort" — passing None would let the
+        # global IRONTRAIL_AI_REASONING_EFFORT leak in and 400 on models that
+        # reject it (gpt-5.6-luna rejects 'minimal', Claude has no such field).
+        reasoning_effort=profile.reasoning_effort or "",
+    )
+
+
+@st.cache_resource(show_spinner=False)
+def _get_usage_limiter():
+    return UsageLimiter(get_usage_repository())
+
+
+def _render_pdf_export(md: str, *, label: str, title: str, slot: str) -> None:
+    """Offer a PDF download, building it on click rather than on every rerun.
+
+    Rendering a PDF is expensive and used to run on every script rerun, so
+    simply opening the page paid for it repeatedly. The result is cached
+    against a digest of the Markdown so regenerating a review invalidates it.
+    """
+    digest = hashlib.sha256(md.encode("utf-8")).hexdigest()
+    cached = st.session_state.get(f"coach_pdf_{slot}")
+
+    if cached and cached[0] == digest:
+        st.download_button(
+            "📄 PDF",
+            data=cached[1],
+            file_name=f"{label}.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+            key=f"dl_{slot}_pdf",
+        )
+        return
+
+    if st.button("📄 Build PDF", use_container_width=True, key=f"build_{slot}_pdf"):
+        from iron_trail.coach.export.pdf import markdown_to_pdf
+
+        try:
+            st.session_state[f"coach_pdf_{slot}"] = (digest, markdown_to_pdf(md, title=title))
+        except Exception:
+            logger.exception("PDF export failed")
+            st.session_state[f"coach_pdf_{slot}"] = None
+            st.error("PDF export is unavailable. Download the Markdown instead.")
+        else:
+            st.rerun()
+
+
+def get_provider(kind: CallKind):
+    if runtime.is_cloud():
+        profile = models.resolve_profile(kind.value)
+        return LimitedProvider(
+            _get_foundry_provider(profile),
+            _get_usage_limiter(),
+            auth.current_user().user_id,
+            kind,
+            model=profile,
+        )
     if os.environ.get("COACH_LLM", "").lower() == "mock":
         return MockProvider()
-    return _get_real_provider()
+    return _get_copilot_provider()
+
+
+def call_coach(messages: list[Message], kind: CallKind, timeout: float) -> str:
+    try:
+        return get_provider(kind).chat(messages, timeout=timeout)
+    except UsageLimitExceeded as exc:
+        st.warning(str(exc))
+    except UsageRepositoryError:
+        logger.exception("Coach usage ledger failed")
+        st.error("The hosted Coach could not verify its usage allowance.")
+    except Exception as exc:
+        logger.exception("Coach provider call failed")
+        if runtime.is_cloud():
+            # A 429 is the model deployment's per-minute token budget, not an
+            # outage, and it clears on its own — say so rather than implying
+            # the Coach is broken.
+            if type(exc).__name__ == "RateLimitError" or "429" in str(exc):
+                st.warning(
+                    "The Coach is at its per-minute limit. Wait a few seconds "
+                    "and send that again."
+                )
+            else:
+                st.error("The hosted Coach is temporarily unavailable.")
+        else:
+            st.error(f"Coach call failed: {exc}")
+    st.stop()
 
 
 # Personality dropdown
@@ -45,10 +141,22 @@ PERSONALITIES = list(prompts.PERSONALITY_LABELS.keys())
 if "coach_personality" not in st.session_state:
     st.session_state["coach_personality"] = "default"
 
+# Cold-start suggestions for the chat tab. Every one must be answerable from
+# build_chat_context() — a starter that returns "that isn't in the summary"
+# is worse than no starter at all.
+STARTER_PROMPTS = [
+    "How consistent have I been lately?",
+    "What are my strongest lifts right now?",
+    "How does my streak compare to my best?",
+    "Anything stalling I should worry about?",
+]
+
 st.title("💬 Coach")
 st.caption(
-    "AI-written training reviews and an 'ask your data' chat — "
-    "all backed by your loaded Hevy data, all powered by Copilot."
+    "Weekly and monthly AI-written reviews — plus **💬 Ask Coach**, a chat "
+    "that answers questions about your own training. Everything is backed by "
+    "your loaded Hevy data, powered by "
+    f"{'Microsoft Foundry' if runtime.is_cloud() else 'Copilot'}."
 )
 
 header_l, header_r = st.columns([3, 1])
@@ -63,7 +171,7 @@ with header_r:
     if personality != st.session_state["coach_personality"]:
         st.session_state["coach_personality"] = personality
 
-tabs = st.tabs(["📅 Weekly", "🗓️ Monthly", "💬 Ask Your Data", "🎭 Settings"])
+tabs = st.tabs(["📅 Weekly", "🗓️ Monthly", "💬 Ask Coach", "🎭 Settings"])
 
 # =====================================================================
 # WEEKLY TAB
@@ -91,13 +199,11 @@ with tabs[0]:
             prompt = prompts.weekly_review_prompt(
                 week_summary, personality=st.session_state["coach_personality"]
             )
-            provider = get_provider()
-            try:
-                body = provider.chat([Message(role="system", content=prompt)],
-                                     timeout=180.0)
-            except Exception as e:
-                st.error(f"Coach call failed: {e}")
-                st.stop()
+            body = call_coach(
+                [Message(role="system", content=prompt)],
+                CallKind.REVIEW,
+                180.0,
+            )
         md = render.weekly_review_md(
             week_summary, body,
             personality=st.session_state["coach_personality"],
@@ -120,20 +226,27 @@ with tabs[0]:
         st.markdown("</div>", unsafe_allow_html=True)
 
         ui.section_title("Export")
-        ec1, ec2, ec3, ec4 = st.columns([2, 1, 1, 1])
-        with ec1:
-            vault_path = st.text_input(
-                "Vault path",
-                value="vault-output",
-                key="coach_vault_path",
-                help="Saves to <vault>/Hevy/Reviews/YYYY-Www.md",
-            )
-            if st.button("💾 Save to Vault", use_container_width=True, key="save_weekly_vault"):
-                try:
-                    out = save_weekly_review(md, Path(vault_path), label)
-                    st.success(f"✓ Saved → `{out}`")
-                except Exception as e:
-                    st.error(f"Save failed: {e}")
+        if runtime.is_cloud():
+            ec2, ec3, ec4 = st.columns(3)
+        else:
+            ec1, ec2, ec3, ec4 = st.columns([2, 1, 1, 1])
+            with ec1:
+                vault_path = st.text_input(
+                    "Vault path",
+                    value="vault-output",
+                    key="coach_vault_path",
+                    help="Saves to <vault>/Hevy/Reviews/YYYY-Www.md",
+                )
+                if st.button(
+                    "💾 Save to Vault",
+                    use_container_width=True,
+                    key="save_weekly_vault",
+                ):
+                    try:
+                        out = save_weekly_review(md, Path(vault_path), label)
+                        st.success(f"✓ Saved → `{out}`")
+                    except OSError as exc:
+                        st.error(f"Save failed: {exc}")
         with ec2:
             st.download_button(
                 "⬇️ .md",
@@ -144,28 +257,18 @@ with tabs[0]:
                 key="dl_weekly_md",
             )
         with ec3:
-            try:
-                from iron_trail.coach.export.pdf import markdown_to_pdf
-
-                pdf_bytes = markdown_to_pdf(md, title=f"Weekly Review · {label}")
-                st.download_button(
-                    "📄 PDF",
-                    data=pdf_bytes,
-                    file_name=f"{label}.pdf",
-                    mime="application/pdf",
-                    use_container_width=True,
-                    key="dl_weekly_pdf",
-                )
-            except Exception as e:
-                st.button("📄 PDF (n/a)", disabled=True, use_container_width=True,
-                          help=f"PDF export unavailable: {e}", key="dl_weekly_pdf_disabled")
+            _render_pdf_export(
+                md, label=label, title=f"Weekly Review · {label}", slot="weekly"
+            )
         with ec4:
             with st.popover("📋 Copy"):
                 st.code(md, language="markdown")
     else:
         st.markdown(
             '<div class="it-coach-empty">Click <b>Generate weekly review</b> '
-            'to ask the coach about this week\'s training.</div>',
+            'to ask the coach about this week\'s training.<br><br>'
+            'Got a specific question instead? Open '
+            '<b>💬 Ask Coach</b> above.</div>',
             unsafe_allow_html=True,
         )
 
@@ -195,13 +298,11 @@ with tabs[1]:
             prompt = prompts.monthly_review_prompt(
                 month_summary, personality=st.session_state["coach_personality"]
             )
-            provider = get_provider()
-            try:
-                body = provider.chat([Message(role="system", content=prompt)],
-                                     timeout=240.0)
-            except Exception as e:
-                st.error(f"Coach call failed: {e}")
-                st.stop()
+            body = call_coach(
+                [Message(role="system", content=prompt)],
+                CallKind.REVIEW,
+                240.0,
+            )
         md = render.monthly_review_md(
             month_summary, body,
             personality=st.session_state["coach_personality"],
@@ -222,19 +323,26 @@ with tabs[1]:
         st.markdown("</div>", unsafe_allow_html=True)
 
         ui.section_title("Export")
-        ec1, ec2, ec3, ec4 = st.columns([2, 1, 1, 1])
-        with ec1:
-            vault_path = st.text_input(
-                "Vault path",
-                value="vault-output",
-                key="coach_monthly_vault_path",
-            )
-            if st.button("💾 Save to Vault", use_container_width=True, key="save_monthly_vault"):
-                try:
-                    out = save_monthly_review(md, Path(vault_path), label)
-                    st.success(f"✓ Saved → `{out}`")
-                except Exception as e:
-                    st.error(f"Save failed: {e}")
+        if runtime.is_cloud():
+            ec2, ec3, ec4 = st.columns(3)
+        else:
+            ec1, ec2, ec3, ec4 = st.columns([2, 1, 1, 1])
+            with ec1:
+                vault_path = st.text_input(
+                    "Vault path",
+                    value="vault-output",
+                    key="coach_monthly_vault_path",
+                )
+                if st.button(
+                    "💾 Save to Vault",
+                    use_container_width=True,
+                    key="save_monthly_vault",
+                ):
+                    try:
+                        out = save_monthly_review(md, Path(vault_path), label)
+                        st.success(f"✓ Saved → `{out}`")
+                    except OSError as exc:
+                        st.error(f"Save failed: {exc}")
         with ec2:
             st.download_button(
                 "⬇️ .md",
@@ -245,28 +353,18 @@ with tabs[1]:
                 key="dl_monthly_md",
             )
         with ec3:
-            try:
-                from iron_trail.coach.export.pdf import markdown_to_pdf
-
-                pdf_bytes = markdown_to_pdf(md, title=f"Monthly Recap · {label}")
-                st.download_button(
-                    "📄 PDF",
-                    data=pdf_bytes,
-                    file_name=f"{label}.pdf",
-                    mime="application/pdf",
-                    use_container_width=True,
-                    key="dl_monthly_pdf",
-                )
-            except Exception:
-                st.button("📄 PDF (n/a)", disabled=True, use_container_width=True,
-                          key="dl_monthly_pdf_disabled")
+            _render_pdf_export(
+                md, label=label, title=f"Monthly Recap · {label}", slot="monthly"
+            )
         with ec4:
             with st.popover("📋 Copy"):
                 st.code(md, language="markdown")
     else:
         st.markdown(
             '<div class="it-coach-empty">Click <b>Generate monthly recap</b> '
-            'for a deeper retrospective with strength trajectories.</div>',
+            'for a deeper retrospective with strength trajectories.<br><br>'
+            'Got a specific question instead? Open '
+            '<b>💬 Ask Coach</b> above.</div>',
             unsafe_allow_html=True,
         )
 
@@ -285,37 +383,54 @@ with tabs[2]:
     if "coach_chat_history" not in st.session_state:
         st.session_state["coach_chat_history"] = []
 
-    c1, c2 = st.columns([4, 1])
-    with c2:
-        if st.button("🧹 Clear chat", use_container_width=True):
-            st.session_state["coach_chat_history"] = []
-            st.rerun()
+    starter_click: str | None = None
+    if st.session_state["coach_chat_history"]:
+        _, clear_col = st.columns([3, 1])
+        with clear_col:
+            if st.button("🧹 Clear chat", use_container_width=True):
+                st.session_state["coach_chat_history"] = []
+                st.rerun()
+    else:
+        st.markdown(
+            '<div class="it-chat-hint">Not sure what to ask? Tap a starter:</div>',
+            unsafe_allow_html=True,
+        )
+        starter_cols = st.columns(2)
+        for index, starter in enumerate(STARTER_PROMPTS):
+            with starter_cols[index % 2]:
+                if st.button(starter, key=f"coach_starter_{index}", use_container_width=True):
+                    starter_click = starter
 
     # Render history
     for role, content in st.session_state["coach_chat_history"]:
         with st.chat_message(role):
             st.markdown(content)
 
-    user_input = st.chat_input("Ask the coach about your training…")
+    # st.chat_input must be called unconditionally. Writing
+    # `starter_click or st.chat_input(...)` short-circuits, so clicking a
+    # starter skips the widget entirely and the input vanishes for the rest
+    # of that run.
+    typed_input = st.chat_input("Ask the coach about your training…")
+    user_input = starter_click or typed_input
     if user_input:
         st.session_state["coach_chat_history"].append(("user", user_input))
         with st.chat_message("user"):
             st.markdown(user_input)
 
-        ctx = coach_chat.build_chat_context(df)
+        ctx = coach_chat.build_chat_context(
+            df,
+            question=user_input,
+            history=st.session_state["coach_chat_history"][:-1],
+        )
         messages = coach_chat.build_chat_messages(
             history=st.session_state["coach_chat_history"][:-1],  # exclude the just-added user message
             user_input=user_input,
             context=ctx,
             personality=st.session_state["coach_personality"],
         )
-        provider = get_provider()
         with st.chat_message("assistant"):
             with st.spinner("Thinking…"):
-                try:
-                    reply = provider.chat(messages, timeout=180.0)
-                except Exception as e:
-                    reply = f"_Coach call failed: {e}_"
+                reply = call_coach(messages, CallKind.CHAT, 180.0)
             st.markdown(reply)
         st.session_state["coach_chat_history"].append(("assistant", reply))
 
@@ -333,16 +448,42 @@ with tabs[3]:
 
     st.divider()
     st.markdown("### Provider")
-    provider_name = os.environ.get("COACH_LLM", "real")
-    if provider_name == "mock":
-        st.warning("Currently using the **MOCK** provider (set `COACH_LLM=real` to use Copilot).")
+    if runtime.is_cloud():
+        review_model = models.resolve_profile("review")
+        chat_model = models.resolve_profile("chat")
+        st.success("Using **Microsoft Foundry** with per-task model routing.")
+        st.markdown(
+            f"- Reviews: `{review_model.deployment}` "
+            f"(€{review_model.input_eur_per_million:.2f} in / "
+            f"€{review_model.output_eur_per_million:.2f} out per 1M tokens)\n"
+            f"- Chat: `{chat_model.deployment}` "
+            f"(€{chat_model.input_eur_per_million:.2f} in / "
+            f"€{chat_model.output_eur_per_million:.2f} out per 1M tokens)"
+        )
+        try:
+            usage = _get_usage_limiter().snapshot(auth.current_user().user_id)
+        except UsageRepositoryError:
+            st.warning("Usage counters are temporarily unavailable.")
+        else:
+            st.markdown(
+                f"- Reviews today/month: **{usage.review_daily} / {usage.review_monthly}**\n"
+                f"- Chat calls today/month: **{usage.chat_daily} / {usage.chat_monthly}**\n"
+                f"- Estimated global AI spend this month: "
+                f"**€{usage.global_monthly_cost_eur:.4f}**"
+            )
     else:
-        st.success("Using the **Copilot SDK** via your Copilot Pro subscription.")
-    st.caption(
-        "Set the environment variable `COACH_LLM=mock` before launching "
-        "Streamlit to develop without burning tokens. The mock returns a "
-        "deterministic canned response."
-    )
+        provider_name = os.environ.get("COACH_LLM", "real")
+        if provider_name == "mock":
+            st.warning(
+                "Currently using the **MOCK** provider "
+                "(set `COACH_LLM=real` to use Copilot)."
+            )
+        else:
+            st.success("Using the **Copilot SDK** via your Copilot subscription.")
+        st.caption(
+            "Set `COACH_LLM=mock` before launching Streamlit to develop without "
+            "using Copilot. The mock returns a deterministic response."
+        )
 
     st.divider()
     st.markdown("### Data source")

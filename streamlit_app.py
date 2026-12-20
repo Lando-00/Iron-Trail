@@ -10,28 +10,48 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from iron_trail import analytics, config, metrics, sidebar, theme, ui
+from iron_trail import analytics, metrics, runtime, sidebar, theme, ui
 
 ui.setup_page("IronTrail", "🏋️")
 
 
 with st.sidebar:
     df, source_label, body_weight = sidebar.render_data_source()
-    st.divider()
-    st.markdown("**Markdown writeback**")
-    vault_path = st.text_input(
-        "Output directory",
-        value="vault-output",
-        help=(
-            "Each workout becomes <dir>/Hevy/Daily/YYYY-MM-DD.md. "
-            "Point this at your Obsidian vault (or Logseq, or any folder). "
-            "Defaults to ./vault-output/ in the repo for a quick demo."
-        ),
-    )
-    vault_since = st.date_input(
-        "From date", value=pd.Timestamp.now().normalize().date() - pd.Timedelta(days=30),
-    )
-    do_vault_write = st.button("📝 Generate daily notes")
+    if not runtime.is_cloud():
+        st.divider()
+        st.markdown("**Markdown writeback**")
+        vault_path = st.text_input(
+            "Output directory",
+            value="vault-output",
+            help=(
+                "Each workout becomes <dir>/Hevy/Daily/YYYY-MM-DD.md. "
+                "Point this at your Obsidian vault (or Logseq, or any folder). "
+                "Defaults to ./vault-output/ in the repo for a quick demo."
+            ),
+        )
+        vault_since = st.date_input(
+            "From date",
+            value=pd.Timestamp.now().normalize().date() - pd.Timedelta(days=30),
+        )
+        do_vault_write = st.button("📝 Generate daily notes")
+    else:
+        do_vault_write = False
+        st.divider()
+        st.markdown("**Markdown export**")
+        vault_since = st.date_input(
+            "From date",
+            value=pd.Timestamp.now().normalize().date() - pd.Timedelta(days=30),
+            key="cloud_notes_since",
+        )
+        from iron_trail import vault_notes
+
+        st.download_button(
+            "Download daily notes (.zip)",
+            data=vault_notes.daily_notes_archive(df, since=vault_since),
+            file_name="irontrail-daily-notes.zip",
+            mime="application/zip",
+            use_container_width=True,
+        )
 
 if do_vault_write:
     from iron_trail import vault_notes
@@ -114,20 +134,17 @@ ton_val, ton_unit = fmt_kg(stats["tonnage_kg"])
 with c1:
     ui.mini_metric("Workouts", f"{stats['workouts']}")
     if len(workouts_per_week) >= 4:
-        st.plotly_chart(ui.sparkline(workouts_per_week.values, theme.COLORS["accent_blue"]),
-                        use_container_width=True, config={"displayModeBar": False})
+        ui.sparkline_svg(workouts_per_week.values, theme.COLORS["accent_blue"])
 
 with c2:
     ui.mini_metric("Tonnage", ton_val, ton_unit)
     if len(weekly) >= 4:
-        st.plotly_chart(ui.sparkline(weekly["tonnage"].values, theme.COLORS["accent_gold"]),
-                        use_container_width=True, config={"displayModeBar": False})
+        ui.sparkline_svg(weekly["tonnage"].values, theme.COLORS["accent_gold"])
 
 with c3:
     ui.mini_metric("Training time", f"{stats['training_hours']:.1f}", "h")
     if len(durations) >= 4:
-        st.plotly_chart(ui.sparkline(durations.values, theme.COLORS["accent_blue"]),
-                        use_container_width=True, config={"displayModeBar": False})
+        ui.sparkline_svg(durations.values, theme.COLORS["accent_blue"])
 
 with c4:
     ui.mini_metric("Current streak", f"{stats['current_streak']}", "d")
@@ -153,7 +170,7 @@ if not significant:
 else:
     for p in significant[:3]:
         kind = "warning" if p.status == "regressing" else "gold"
-        ui.callout(kind, f"<strong>{p.exercise}</strong> — {p.message}")
+        ui.callout(kind, f"{p.exercise} — {p.message}")
     remaining = len(significant) - 3
     if remaining > 0:
         st.caption(f"+ {remaining} more plateau{'s' if remaining > 1 else ''} flagged. See **Strength** page per-exercise.")
@@ -227,7 +244,7 @@ recent = (
 )
 recent["Duration (min)"] = recent["Duration (min)"].fillna(0).round(0).astype(int)
 recent["Start"] = pd.to_datetime(recent["Start"]).dt.strftime("%Y-%m-%d %H:%M")
-st.dataframe(recent, use_container_width=True, hide_index=True)
+ui.table(recent, empty_text="No workouts logged yet.")
 
 with st.expander("Unmapped exercises (add to data/lookups/exercise_muscle_map.csv)"):
     unmapped = (
@@ -239,7 +256,7 @@ with st.expander("Unmapped exercises (add to data/lookups/exercise_muscle_map.cs
     if unmapped.empty:
         st.success("All exercises mapped.")
     else:
-        st.dataframe(unmapped, use_container_width=True, hide_index=True)
+        ui.table(unmapped)
         st.caption(
             f"{len(unmapped)} unmapped exercises across {unmapped['Set count'].sum()} sets — "
             "these still appear in raw stats but are skipped in muscle and movement breakdowns."
