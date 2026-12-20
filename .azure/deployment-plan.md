@@ -22,11 +22,17 @@ account for hosted AI.
 **Initial URL:** Azure-provided `azurecontainerapps.io` hostname. No custom
 domain in the first release.
 
-### Current operational state (2026-08-21)
+### Development base (2026-12-20)
+
+PR #17 merged the hosting branch into `main`. Use `main` for new work.
+The separate-branch and no-merge instructions below describe the original
+rollout. The merge did not deploy a revision or change the beta access rules.
+
+### Operational snapshot (2026-08-21)
 
 | Item | State |
 |---|---|
-| Active trunk | `feature/azure-hosting`; `main` remains stale |
+| Development branch at the time | `feature/azure-hosting` |
 | Tests | 301 passing on x64 Python 3.12 |
 | Members | one Microsoft admin, one active Google member, zero active invites |
 | Visibility isolation | owner accepted: Google member could not see owner's saved data |
@@ -62,7 +68,7 @@ historical evidence, not current state.
 | Stage A implementation | Complete and locally validated |
 | Remote branch | Pushed at `462fb1e` without merging |
 
-The Samsung commit remains local until a later explicit push approval. The
+The Samsung commit was held locally during the original rollout. The
 public repository must never contain a real Hevy, Samsung Health, Health
 Connect, or other personal health export.
 

@@ -379,8 +379,8 @@ cross-account visibility isolation after the Google member could not see the
 owner's saved data. The expanded synthetic sentinel/export/delete/cache and
 suspend/restore matrix has not been claimed as executed. The final private-beta
 landing page also passed live wrong-sequence, successful-reveal, mobile,
-reduced-motion, and owner-login acceptance. `feature/azure-hosting` remains the
-de-facto trunk; it has not been merged to stale `main`.
+reduced-motion, and owner-login acceptance. Use `main` for both local and
+hosted development. Merging a change does not deploy it to the beta.
 
 ## Roadmap
 
