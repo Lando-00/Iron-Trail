@@ -1,0 +1,6 @@
+zone,name,pct_hrmax_low,pct_hrmax_high,description
+1,Recovery,0.50,0.60,Easy active recovery; conversation pace.
+2,Endurance,0.60,0.70,Aerobic base / fat-burning zone.
+3,Tempo,0.70,0.80,Aerobic capacity; comfortably hard.
+4,Threshold,0.80,0.90,Lactate threshold; sustainable hard effort.
+5,VO2max,0.90,1.00,Maximal effort; not sustainable beyond a few minutes.

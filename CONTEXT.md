@@ -95,8 +95,8 @@ bounded dashboard views, and optional Markdown writeback to an Obsidian Vault.
 
 ## Development workflow
 
-- `feature/azure-hosting` is the active, de-facto trunk branch; `main` lags
-  significantly behind it and should not be assumed current.
+- `main` is the development base for local and hosted modes. Samsung Health
+  ingestion and summaries do not enable hosted Health uploads or a Health UI.
 - There is no CI. `python -m pytest -q` and `ruff check .` are the only,
   local-only validation gates before a change is considered done. Ruff has a
   known repository-wide non-zero baseline, so changed files must add no new
