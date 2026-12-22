@@ -1,6 +1,6 @@
 """The Coach chat turn.
 
-A turn is two provider calls. The first receives the **orientation payload** —
+A turn normally takes two provider calls. The first receives the **orientation payload** —
 every exercise the user has logged with its movement pattern, plus headline
 stats — and replies with a batch of queries it wants run. Those queries execute
 in Pandas through the query surface, and their results go back to the model,
@@ -24,6 +24,7 @@ from typing import Any
 import pandas as pd
 
 from .. import analytics, metrics
+from ..usage_limits import UsagePolicy, estimate_tokens
 from . import prompts as _prompts
 from . import queries
 from .exercise_names import find_mentioned_exercises
@@ -74,7 +75,7 @@ def build_orientation_payload(df: pd.DataFrame) -> dict:
     working = win[win["is_working"]] if not win.empty else win
     sessions = win.drop_duplicates("workout_id")
 
-    all_names = metrics.exercise_list(df)
+    all_names = queries.logged_exercises(df)
     patterns = _movement_patterns(df)
     exercises = [
         {"exercise": name, "movement_pattern": patterns.get(name, "unmapped")}
@@ -167,6 +168,7 @@ def build_orientation_payload(df: pd.DataFrame) -> dict:
         "longest_streak_days": metrics.longest_streak(df),
         "monthly_totals": monthly,
         "exercises": exercises,
+        "primary_muscles": sorted(df["primary_muscle"].dropna().unique().tolist()),
         "strongest_lifts": strongest[:_MAX_HEADLINE_LIFTS],
         "muscle_volume_90d": muscle_volume,
         "weekly_push_pull": push_pull,
@@ -189,10 +191,14 @@ def parse_query_batch(reply: str) -> list[dict] | None:
     for candidate in candidates:
         try:
             parsed = json.loads(candidate)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
-        if isinstance(parsed, Mapping) and isinstance(parsed.get("queries"), list):
-            return [dict(item) for item in parsed["queries"] if isinstance(item, Mapping)]
+        if (
+            isinstance(parsed, Mapping)
+            and isinstance(parsed.get("queries"), list)
+            and all(isinstance(item, Mapping) for item in parsed["queries"])
+        ):
+            return parsed["queries"]
     return None
 
 
@@ -205,7 +211,7 @@ def _last_discussed_exercise(
             matches = find_mentioned_exercises(content, exercises)
             if matches:
                 break
-    return matches[0] if matches else None
+    return matches[0] if len(matches) == 1 else None
 
 
 def _apply_carry_over(
@@ -223,8 +229,11 @@ def _apply_carry_over(
     inherited: str | None = None
     filled: list[dict] = []
     for request in requests:
-        raw = request.get("arguments")
-        arguments = dict(raw) if isinstance(raw, Mapping) else {}
+        raw = request.get("arguments", {})
+        if request.get("query") == "workouts" or not isinstance(raw, Mapping):
+            filled.append(request)
+            continue
+        arguments = dict(raw)
         named = arguments.get("exercise")
         if not (isinstance(named, str) and named.strip()):
             if inherited is None:
@@ -280,6 +289,30 @@ def build_answer_messages(
     return messages
 
 
+def _bounded_answer(
+    orientation: dict, results: list[dict], turns: list[tuple[str, str]],
+    question: str, personality: str, remaining: int,
+) -> list[Message]:
+    """Reduce returned evidence, never the sets used for the computation."""
+    while True:
+        messages = build_answer_messages(orientation, results, turns, question, personality)
+        if estimate_tokens(messages) < remaining:
+            return messages
+        reducible = [
+            entry["result"] for entry in results
+            if entry.get("query") == "workouts" and len(entry.get("result", {}).get("rows", [])) > 1
+        ]
+        if reducible:
+            largest = max(reducible, key=lambda result: len(result["rows"]))
+            largest["rows"] = largest["rows"][:len(largest["rows"]) // 2]
+            largest["truncated"] = True
+            continue
+        return build_answer_messages(orientation, [{
+            "error": {"code": "evidence_too_large",
+                      "message": "Results omitted. Ask for fewer lookups or a narrower window."}
+        }], turns, question, personality)
+
+
 def answer_chat_turn(
     df: pd.DataFrame,
     user_input: str,
@@ -291,21 +324,52 @@ def answer_chat_turn(
 ) -> str:
     """One Coach chat turn, from question to answer text.
 
-    Costs exactly two provider calls. A malformed batch is not retried here —
-    the turn degrades to an orientation-only answer, which is roughly what the
-    Coach used to do for every question.
+    Retry a malformed selection once. If neither reply contains a query
+    batch, answer from orientation alone.
     """
-    turns = list(history or [])
+    turns = list(history or [])[-(MAX_HISTORY_TURNS * 2):]
     orientation = build_orientation_payload(df)
 
+    budget = UsagePolicy().max_input_tokens
+    # Leave room for the repair instruction and at least one row per lookup.
+    while True:
+        messages = build_selection_messages(orientation, turns, user_input)
+        base_answer = build_answer_messages(orientation, [], turns, user_input, personality)
+        if 2 * estimate_tokens(messages) + estimate_tokens(base_answer) + 2000 < budget:
+            break
+        if not turns:
+            return (
+                "The exercise catalogue and question exceed the Coach input budget. "
+                "No lookup ran."
+            )
+        turns = turns[2:]
+    budget -= estimate_tokens(messages)
     selection = chat_with_effort(
         provider,
-        build_selection_messages(orientation, turns, user_input),
+        messages,
         timeout=timeout,
         reasoning_effort=SELECTION_EFFORT,
     )
 
     requested = parse_query_batch(selection)
+    if requested is None:
+        repair = Message(
+            role="system",
+            content=(
+                "Your previous reply could not be parsed as a JSON query batch. "
+                "Try again using the required format.\n\n" + messages[0].content
+            ),
+        )
+        messages = [repair, *messages[1:]]
+        budget -= estimate_tokens(messages)
+        selection = chat_with_effort(
+            provider,
+            messages,
+            timeout=timeout,
+            reasoning_effort=SELECTION_EFFORT,
+        )
+        requested = parse_query_batch(selection)
+
     results: list[dict] = []
     if requested:
         requested = _apply_carry_over(
@@ -315,7 +379,7 @@ def answer_chat_turn(
 
     return chat_with_effort(
         provider,
-        build_answer_messages(orientation, results, turns, user_input, personality),
+        _bounded_answer(orientation, results, turns, user_input, personality, budget),
         timeout=timeout,
         reasoning_effort=ANSWER_EFFORT,
     )

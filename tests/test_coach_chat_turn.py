@@ -144,17 +144,59 @@ def test_an_unresolvable_lift_reaches_the_answer_pass_as_a_typed_error(
     assert "unknown_exercise" in provider.prompt(1)
 
 
-def test_a_malformed_batch_degrades_to_an_orientation_only_answer(
+def test_a_malformed_batch_gets_one_low_effort_repair_before_retrieval(
     frame: pd.DataFrame,
 ) -> None:
     provider = RecordingProvider(
-        ["I think you should squat more.", "You have been consistent lately."]
+        [
+            "I would check your bench sets.",
+            batch({"query": "exercise_sets", "arguments": {"exercise": "Bench Press (Barbell)"}}),
+            "You benched 82.5 kg.",
+        ]
+    )
+
+    answer = coach_chat.answer_chat_turn(frame, "what did I bench?", provider=provider)
+
+    assert answer == "You benched 82.5 kg."
+    assert [effort for _, effort in provider.calls] == ["low", "low", "high"]
+    assert "what did I bench?" in provider.prompt(1)
+    assert "could not be parsed" in provider.prompt(1)
+    assert '"weight_kg": 82.5' in provider.prompt(2)
+
+
+def test_a_failed_repair_degrades_to_an_orientation_only_answer(frame: pd.DataFrame) -> None:
+    provider = RecordingProvider(
+        ["I think you should squat more.", '{"queries": null}', "You have been consistent lately."]
     )
 
     answer = coach_chat.answer_chat_turn(frame, "how am I doing?", provider=provider)
 
     assert answer == "You have been consistent lately."
-    assert len(provider.calls) == 2, "a malformed batch must not cost an extra call yet"
+    assert len(provider.calls) == 3
+    assert "Squat (Barbell)" in provider.prompt(2)
+    assert "I think you should squat more." not in provider.prompt(2)
+    assert "could not be parsed" not in provider.prompt(2)
+
+
+@pytest.mark.parametrize(
+    ("request_item", "outcome"),
+    [
+        ({"query": "invent_a_number"}, "unknown_query"),
+        ({"query": "exercise_history", "arguments": {"months": "many"}}, "invalid_argument"),
+        (history_request("Squat (Barbell)"), '"months": []'),
+    ],
+)
+def test_query_errors_and_empty_results_do_not_trigger_repair(
+    frame: pd.DataFrame, request_item: dict, outcome: str
+) -> None:
+    warmups_only = frame.copy()
+    warmups_only.loc[warmups_only["exercise_title"] == "Squat (Barbell)", "is_working"] = False
+    provider = RecordingProvider([batch(request_item), "No figures available."])
+
+    coach_chat.answer_chat_turn(warmups_only, "how are my squats?", provider=provider)
+
+    assert len(provider.calls) == 2
+    assert outcome in provider.prompt(1)
 
 
 def test_the_unscripted_mock_provider_still_produces_an_answer(
@@ -166,7 +208,7 @@ def test_the_unscripted_mock_provider_still_produces_an_answer(
     answer = coach_chat.answer_chat_turn(frame, "how am I doing?", provider=provider)
 
     assert answer.strip()
-    assert provider.call_count == 2
+    assert provider.call_count == 3
 
 
 def test_both_passes_together_stay_inside_the_input_budget(frame: pd.DataFrame) -> None:
@@ -184,25 +226,27 @@ def test_both_passes_together_stay_inside_the_input_budget(frame: pd.DataFrame) 
     assert combined < UsagePolicy().max_input_tokens
 
 
-def test_no_free_text_reaches_either_pass(frame: pd.DataFrame) -> None:
+def test_no_free_text_reaches_selection_repair_or_answer(frame: pd.DataFrame) -> None:
     """ADR-0002: workout titles, descriptions and exercise notes stay out."""
     secrets = frame.copy()
     for column in ("title", "description", "exercise_notes"):
         secrets[column] = "CANARY-" + column
-    provider = RecordingProvider([batch(history_request("Squat (Barbell)")), "Done."])
+    provider = RecordingProvider(["Not JSON", batch(history_request("Squat (Barbell)")), "Done."])
 
     coach_chat.answer_chat_turn(secrets, "how are my squats?", provider=provider)
 
     assert "CANARY" not in provider.prompt(0)
     assert "CANARY" not in provider.prompt(1)
+    assert "CANARY" not in provider.prompt(2)
 
 
 def test_an_empty_frame_answers_without_querying() -> None:
-    provider = RecordingProvider(["no data", "You have not logged anything yet."])
+    provider = RecordingProvider([batch(), "You have not logged anything yet."])
 
     answer = coach_chat.answer_chat_turn(pd.DataFrame(), "how am I doing?", provider=provider)
 
     assert answer == "You have not logged anything yet."
+    assert len(provider.calls) == 2
 
 
 def test_asking_for_a_best_and_its_date_reaches_the_answer_pass(

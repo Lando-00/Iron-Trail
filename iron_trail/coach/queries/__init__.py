@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Literal
 
 import pandas as pd
@@ -36,7 +37,7 @@ class QueryArgumentError(Exception):
 @dataclass(frozen=True)
 class Argument:
     name: str
-    kind: Literal["exercise", "int", "choice"]
+    kind: Literal["exercise", "int", "choice", "date", "label", "exercises", "dimensions"]
     description: str
     required: bool = True
     default: int | str | None = None
@@ -51,6 +52,7 @@ class QueryDefinition:
     description: str
     arguments: tuple[Argument, ...]
     run: Callable[[pd.DataFrame, dict[str, Any]], dict[str, Any]]
+    strict: bool = False
 
 
 _REGISTRY: dict[str, QueryDefinition] = {}
@@ -95,7 +97,7 @@ def _coerce_int(argument: Argument, raw: Any) -> int:
         )
     try:
         value = int(raw)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise QueryArgumentError(
             "invalid_argument",
             f"{argument.name} must be a whole number, got {raw!r}.",
@@ -130,11 +132,36 @@ def _coerce_exercise(argument: Argument, raw: Any, exercises: list[str]) -> str:
     return resolved
 
 
+def _coerce_exercises(raw: Any, exercises: list[str]) -> list[str]:
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 12:
+        raise QueryArgumentError("invalid_argument", "Choose 1 to 12 logged exercises.")
+    names = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise QueryArgumentError("invalid_argument", "Expected a logged name.")
+        candidates = exercise_names.exercise_candidates(item, exercises)
+        if len(candidates) > 1:
+            raise QueryArgumentError(
+                "ambiguous_exercise", "Which exercise did you mean?", candidates[:5]
+            )
+        if not candidates:
+            raise QueryArgumentError(
+                "unknown_exercise", "No logged exercise matches.",
+                exercise_names.near_matches(item, exercises),
+            )
+        names.append(candidates[0])
+    return names
+
+
 def _validate(
     definition: QueryDefinition, arguments: Mapping[str, Any], exercises: list[str]
 ) -> dict[str, Any]:
     values: dict[str, Any] = {}
+    if definition.strict and set(arguments) - {arg.name for arg in definition.arguments}:
+        raise QueryArgumentError("invalid_argument", "Unsupported filter or operation. Use the menu.")
     for argument in definition.arguments:
+        if definition.strict and argument.name in arguments and arguments[argument.name] is None:
+            raise QueryArgumentError("invalid_argument", f"{argument.name} cannot be null.")
         if argument.name not in arguments or arguments[argument.name] is None:
             if argument.required:
                 raise QueryArgumentError(
@@ -145,9 +172,37 @@ def _validate(
             continue
         raw = arguments[argument.name]
         if argument.kind == "int":
+            if definition.strict and (
+                type(raw) is not int or not argument.minimum <= raw <= argument.maximum
+            ):
+                raise QueryArgumentError(
+                    "invalid_argument",
+                    f"{argument.name} must be an integer from "
+                    f"{argument.minimum} to {argument.maximum}.",
+                )
             values[argument.name] = _coerce_int(argument, raw)
         elif argument.kind == "choice":
             values[argument.name] = _coerce_choice(argument, raw)
+        elif argument.kind == "dimensions":
+            if not isinstance(raw, list) or not 1 <= len(raw) <= 2:
+                raise QueryArgumentError("invalid_argument", "Choose one or two dimensions.")
+            dimensions = [_coerce_choice(argument, item) for item in raw]
+            if len(dimensions) > 1 and ("set" in dimensions or len(set(dimensions)) == 1):
+                raise QueryArgumentError("invalid_argument", "Use distinct groups or set alone.")
+            values[argument.name] = dimensions
+        elif argument.kind == "exercises":
+            values[argument.name] = _coerce_exercises(raw, exercises)
+        elif argument.kind == "label":
+            if not isinstance(raw, str) or not raw.strip():
+                raise QueryArgumentError("invalid_argument", "Expected a non-empty label.")
+            values[argument.name] = raw.strip()
+        elif argument.kind == "date":
+            try:
+                if not isinstance(raw, str) or date.fromisoformat(raw).isoformat() != raw:
+                    raise ValueError
+            except ValueError as exc:
+                raise QueryArgumentError("invalid_argument", "Use YYYY-MM-DD dates.") from exc
+            values[argument.name] = raw
         else:
             values[argument.name] = _coerce_exercise(argument, raw, exercises)
     return values
@@ -209,18 +264,20 @@ def run_query(
 
 def _resolutions(
     definition: QueryDefinition, requested: Mapping[str, Any], values: Mapping[str, Any]
-) -> dict[str, str]:
+) -> dict[str, str | list[str]]:
     """Arguments whose name the surface had to interpret.
 
     A user who says "rdls" should be able to tell they were understood, and a
     wrong interpretation should be visible rather than silently answered.
     """
-    changed: dict[str, str] = {}
+    changed: dict[str, str | list[str]] = {}
     for argument in definition.arguments:
-        if argument.kind != "exercise" or argument.name not in values:
+        if argument.kind not in ("exercise", "exercises") or argument.name not in values:
             continue
         raw = requested.get(argument.name)
-        if isinstance(raw, str) and raw.strip() != values[argument.name]:
+        if isinstance(raw, list) and raw != values[argument.name]:
+            changed[argument.name] = raw
+        elif isinstance(raw, str) and raw.strip() != values[argument.name]:
             changed[argument.name] = raw.strip()
     return changed
 
@@ -245,14 +302,23 @@ def run_batch(
                 }
             )
             continue
-        arguments = request.get("arguments")
-        results.append(
-            run_query(
-                df,
-                request.get("query"),
-                arguments if isinstance(arguments, Mapping) else {},
+        name = request.get("query")
+        arguments = request.get("arguments", {})
+        if not isinstance(arguments, Mapping) or (
+            name == "workouts" and set(request) - {"query", "arguments"}
+        ):
+            results.append(
+                {
+                    "query": name,
+                    "arguments": {},
+                    "error": {
+                        "code": "invalid_argument",
+                        "message": "Put filters in an arguments object.",
+                    },
+                }
             )
-        )
+            continue
+        results.append(run_query(df, name, arguments))
     for dropped in list(requests)[MAX_BATCH_SIZE:]:
         # Silently discarding these would leave pass two answering as though
         # the lookup had never been asked for.
@@ -281,3 +347,4 @@ from . import placement as _placement  # noqa: F401
 from . import prs as _prs  # noqa: F401
 from . import related as _related  # noqa: F401
 from . import sets as _sets  # noqa: F401
+from . import workouts as _workouts  # noqa: F401

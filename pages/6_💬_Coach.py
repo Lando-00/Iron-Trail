@@ -12,6 +12,7 @@ import os
 from datetime import date, timedelta
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 from iron_trail import auth, runtime, sidebar, ui
@@ -392,12 +393,14 @@ with tabs[1]:
 # =====================================================================
 with tabs[2]:
     st.caption(
-        "Conversational interface scoped to your data. The coach only knows "
-        "what's in the loaded CSV — it'll say so if you ask about something "
-        "outside that scope."
+        "Ask about your entire loaded history. Try your highest-volume session, "
+        "then ask for its sets. Working sets count by default. Workout titles, "
+        "descriptions and exercise notes stay out of chat."
     )
 
-    if "coach_chat_history" not in st.session_state:
+    frame_digest = hashlib.sha256(pd.util.hash_pandas_object(df).values.tobytes()).digest()
+    if st.session_state.get("coach_chat_frame") != frame_digest:
+        st.session_state["coach_chat_frame"] = frame_digest
         st.session_state["coach_chat_history"] = []
 
     starter_click: str | None = None

@@ -26,6 +26,16 @@ bounded dashboard views, and optional Markdown writeback to an Obsidian Vault.
   of a user's training data. The model chooses which query to run and with what
   arguments; it never authors the computation and never sees data outside the
   surface.
+- **Workout plan**: the `workouts` query combines filters, grouping, a metric
+  and an order. Pandas computes the result over every matching set in the
+  loaded frame before limiting the evidence returned to Coach chat. Dates
+  are inclusive. Working sets are the default. Volume and e1RM use the
+  dashboard's working-set definitions even when warmups are included.
+- **Session number**: a one-based reference assigned in chronological order
+  across the loaded frame before filtering. A follow-up can use it to
+  distinguish workouts on the same date. It is not a persistent identifier.
+  The Coach page clears chat history when the frame changes. See
+  [ADR-0003](docs/adr/0003-full-history-coach-queries.md).
 - **Orientation payload**: what Coach chat knows before it asks anything — the
   name of every exercise the user has logged, plus headline training stats. It
   is the vocabulary the model draws its query arguments from, so every logged

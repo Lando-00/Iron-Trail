@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-
 Personality = Literal["default", "rp", "sbs", "therapist", "goggins"]
 
 
@@ -123,14 +122,23 @@ _CHAT_SAFETY_RULES = (
 )
 
 
+def _orientation_json(orientation: dict) -> str:
+    compact = dict(orientation)
+    if "exercises" in compact:
+        compact["exercise_to_movement_pattern"] = {
+            item["exercise"]: item["movement_pattern"] for item in compact.pop("exercises")
+        }
+    return json.dumps(compact, default=str, ensure_ascii=False, separators=(",", ":"))
+
+
 def chat_selection_prompt(orientation: dict, menu: list[dict], max_queries: int) -> str:
     """Pass one: pick the queries needed to answer, and nothing else.
 
     The reply is parsed for a JSON batch, so this prompt is deliberately not
     the voice prompt — prose here is wasted tokens and a parse failure.
     """
-    orientation_json = json.dumps(orientation, indent=2, default=str, sort_keys=True)
-    menu_json = json.dumps(menu, indent=2, default=str)
+    orientation_json = _orientation_json(orientation)
+    menu_json = json.dumps(menu, separators=(",", ":"))
     return (
         "You are the retrieval planner for IronTrail's training coach.\n\n"
         "Read the user's latest question and decide which queries to run "
@@ -143,6 +151,16 @@ def chat_selection_prompt(orientation: dict, menu: list[dict], max_queries: int)
         "- Use exercise names exactly as they appear in ORIENTATION JSON.\n"
         "- If the question follows on from earlier turns, resolve it against "
         "those turns before choosing arguments.\n"
+        "- Use workouts for full history, not just headline lifts or recent months. "
+        "Dates are inclusive. Anchor relative dates to today in ORIENTATION. "
+        "Omit dates for all time. Use primary_muscles and exercise_to_movement_pattern.\n"
+        '- Example best session by tonnage: {"query":"workouts","arguments":'
+        '{"group_by":["session"],"metric":"volume_kg","order":"highest","limit":1}}.\n'
+        '- For underlying sets reuse that session number, scope and filters with '
+        '"group_by":["set"],"order":"oldest". Use scope all to include warmups. '
+        'For trends use "group_by":["month","exercise"] and chronological order. '
+        "Use multiple plans for disjoint periods. Never assume an ambiguous lift or session. "
+        "If unclear or unsupported, ask no queries and let the coach clarify.\n"
         "- If no query is needed, reply with an empty queries list.\n"
         f"- Ask for at most {max_queries} queries; any beyond that are not run.\n"
         f"{_CHAT_SAFETY_RULES}\n\n"
@@ -158,13 +176,21 @@ def chat_answer_prompt(
 ) -> str:
     """Pass two: answer the question from the retrieved results."""
     voice = _PERSONALITY_VOICES.get(personality, _PERSONALITY_VOICES["default"])
-    orientation_json = json.dumps(orientation, indent=2, default=str, sort_keys=True)
-    results_json = json.dumps(results, indent=2, default=str)
+    orientation_json = _orientation_json(orientation)
+    results_json = json.dumps(results, default=str, ensure_ascii=False)
     return (
         f"You are IronTrail's training coach in a chat session.\n\n"
         f"VOICE: {voice}\n\n"
         f"RULES:\n"
         f"- Answer from QUERY RESULTS JSON and ORIENTATION JSON only.\n"
+        "- Cite the exercise, dates, session number, counts and units when available. "
+        "Use peak_date and peak_session for maxima. For workouts, volume_kg and "
+        "e1rm_kg count working sets only. Weight is effective load in kg. "
+        "For comparisons name each window and metric. Never calculate missing numbers.\n"
+        "- Say when evidence is truncated, how many rows matched and which subset is shown. "
+        "Do not infer missing periods are zero. Distinguish no matching sets, unavailable "
+        "metrics and unsupported questions. Ask for clarification when ambiguous. "
+        "Do not guess missing session references from history.\n"
         f"- QUERY RESULTS JSON holds the data you asked for. An entry with an "
         f"  'error' key means that lookup failed — say so plainly, using its "
         f"  'did_you_mean' names, and never fill the gap with a guess.\n"

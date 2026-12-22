@@ -106,17 +106,23 @@ def resolve_exercise(name: str, exercises: list[str]) -> str | None:
     matches, which the model can state and the user can correct. Answering
     confidently about the wrong lift is the failure this design exists to avoid.
     """
+    candidates = exercise_candidates(name, exercises)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def exercise_candidates(name: str, exercises: list[str]) -> list[str]:
+    """Keep equally strong matches so a comparison can ask for clarification."""
+    if name in exercises:
+        return [name]
     wanted = _normalise(name)
     if not wanted:
-        return None
+        return []
 
-    for exercise in exercises:
-        if _normalise(exercise) == wanted:
-            return exercise
+    exact = [exercise for exercise in exercises if _normalise(exercise) == wanted]
+    if exact:
+        return exact
 
     asked = _terms(name)
-    if not asked:
-        return None
 
     contained = [
         (len(_distinctive(exercise) - asked), exercise)
@@ -124,14 +130,12 @@ def resolve_exercise(name: str, exercises: list[str]) -> str | None:
         if asked <= _terms(exercise)
     ]
     if not contained:
-        return None
+        return []
     contained.sort()
     fewest_extra = contained[0][0]
     if fewest_extra and asked & _GENERIC_TERMS:
-        return None
-    if sum(1 for extra, _ in contained if extra == fewest_extra) > 1:
-        return None
-    return contained[0][1]
+        return []
+    return [exercise for extra, exercise in contained if extra == fewest_extra]
 
 
 def near_matches(name: str, exercises: list[str]) -> list[str]:
