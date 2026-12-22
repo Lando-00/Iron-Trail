@@ -295,3 +295,54 @@ def test_provider_timeout_extends_reservation_lease() -> None:
     )
 
     assert reservation.expires_at == now + timedelta(seconds=600)
+
+
+class EffortAwareProvider:
+    """Stands in for the Foundry provider, which is the only one that accepts
+    a per-call reasoning effort."""
+
+    name = "effort-aware"
+    supports_reasoning_effort = True
+
+    def __init__(self) -> None:
+        self.efforts: list[str | None] = []
+        self.last_usage: TokenUsage | None = None
+
+    def chat(
+        self,
+        messages: list[Message],
+        *,
+        timeout: float = 120.0,
+        reasoning_effort: str | None = None,
+    ) -> str:
+        self.efforts.append(reasoning_effort)
+        self.last_usage = TokenUsage(input_tokens=100, output_tokens=50)
+        return "coach response"
+
+
+def _chat_limiter() -> tuple[InMemoryUsageRepository, UsageLimiter]:
+    repo = InMemoryUsageRepository()
+    return repo, UsageLimiter(repo, _policy(), clock=lambda: datetime(2026, 7, 12, tzinfo=UTC))
+
+
+def test_per_call_reasoning_effort_reaches_the_wrapped_provider() -> None:
+    """Coach chat runs its two passes at different efforts, and in cloud mode
+    every call goes through the ledger — so the ledger has to forward it."""
+    _, limiter = _chat_limiter()
+    inner = EffortAwareProvider()
+    provider = LimitedProvider(inner, limiter, "user-a", CallKind.CHAT)
+
+    provider.chat([Message("user", "hello")], reasoning_effort="low")
+
+    assert inner.efforts == ["low"]
+    assert provider.supports_reasoning_effort
+
+
+def test_reasoning_effort_is_not_forced_on_providers_that_reject_it() -> None:
+    """Mock and Copilot take no such argument, and local mode is the default."""
+    repo, limiter = _chat_limiter()
+    provider = LimitedProvider(FakeProvider(), limiter, "user-a", CallKind.CHAT)
+
+    assert provider.chat([Message("user", "hello")], reasoning_effort="high") == "coach response"
+    assert not provider.supports_reasoning_effort
+    assert next(iter(repo.events.values())).status == "completed"

@@ -12,9 +12,11 @@ import os
 from datetime import date, timedelta
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 from iron_trail import auth, runtime, sidebar, ui
+from iron_trail.coach import chat as coach_chat
 from iron_trail.coach import models, prompts, render, summary
 from iron_trail.coach.export.vault import save_monthly_review, save_weekly_review
 from iron_trail.coach.providers import Message
@@ -111,8 +113,26 @@ def get_provider(kind: CallKind):
 
 
 def call_coach(messages: list[Message], kind: CallKind, timeout: float) -> str:
+    return _guarded(lambda: get_provider(kind).chat(messages, timeout=timeout))
+
+
+def ask_coach(user_input: str, history: list[tuple[str, str]], timeout: float) -> str:
+    """One chat turn. The whole two-pass retrieval loop runs behind this."""
+    return _guarded(
+        lambda: coach_chat.answer_chat_turn(
+            df,
+            user_input,
+            provider=get_provider(CallKind.CHAT),
+            history=history,
+            personality=st.session_state["coach_personality"],
+            timeout=timeout,
+        )
+    )
+
+
+def _guarded(run) -> str:
     try:
-        return get_provider(kind).chat(messages, timeout=timeout)
+        return run()
     except UsageLimitExceeded as exc:
         st.warning(str(exc))
     except UsageRepositoryError:
@@ -142,8 +162,8 @@ if "coach_personality" not in st.session_state:
     st.session_state["coach_personality"] = "default"
 
 # Cold-start suggestions for the chat tab. Every one must be answerable from
-# build_chat_context() — a starter that returns "that isn't in the summary"
-# is worse than no starter at all.
+# the orientation payload alone — a starter that returns "that isn't in the
+# summary" is worse than no starter at all.
 STARTER_PROMPTS = [
     "How consistent have I been lately?",
     "What are my strongest lifts right now?",
@@ -372,15 +392,15 @@ with tabs[1]:
 # ASK YOUR DATA TAB
 # =====================================================================
 with tabs[2]:
-    from iron_trail.coach import chat as coach_chat
-
     st.caption(
-        "Conversational interface scoped to your data. The coach only knows "
-        "what's in the loaded CSV — it'll say so if you ask about something "
-        "outside that scope."
+        "Ask about your entire loaded history. Try your highest-volume session, "
+        "then ask for its sets. Working sets count by default. Workout titles, "
+        "descriptions and exercise notes stay out of chat."
     )
 
-    if "coach_chat_history" not in st.session_state:
+    frame_digest = hashlib.sha256(pd.util.hash_pandas_object(df).values.tobytes()).digest()
+    if st.session_state.get("coach_chat_frame") != frame_digest:
+        st.session_state["coach_chat_frame"] = frame_digest
         st.session_state["coach_chat_history"] = []
 
     starter_click: str | None = None
@@ -417,20 +437,14 @@ with tabs[2]:
         with st.chat_message("user"):
             st.markdown(user_input)
 
-        ctx = coach_chat.build_chat_context(
-            df,
-            question=user_input,
-            history=st.session_state["coach_chat_history"][:-1],
-        )
-        messages = coach_chat.build_chat_messages(
-            history=st.session_state["coach_chat_history"][:-1],  # exclude the just-added user message
-            user_input=user_input,
-            context=ctx,
-            personality=st.session_state["coach_personality"],
-        )
         with st.chat_message("assistant"):
             with st.spinner("Thinking…"):
-                reply = call_coach(messages, CallKind.CHAT, 180.0)
+                reply = ask_coach(
+                    user_input,
+                    # exclude the just-added user message
+                    st.session_state["coach_chat_history"][:-1],
+                    180.0,
+                )
             st.markdown(reply)
         st.session_state["coach_chat_history"].append(("assistant", reply))
 
@@ -461,13 +475,16 @@ with tabs[3]:
             f"€{chat_model.output_eur_per_million:.2f} out per 1M tokens)"
         )
         try:
-            usage = _get_usage_limiter().snapshot(auth.current_user().user_id)
+            limiter = _get_usage_limiter()
+            usage = limiter.snapshot(auth.current_user().user_id)
         except UsageRepositoryError:
             st.warning("Usage counters are temporarily unavailable.")
         else:
             st.markdown(
                 f"- Reviews today/month: **{usage.review_daily} / {usage.review_monthly}**\n"
-                f"- Chat calls today/month: **{usage.chat_daily} / {usage.chat_monthly}**\n"
+                f"- Estimated chat questions remaining today: "
+                f"**{usage.chat_questions_remaining(limiter.policy)}** "
+                "(subject to the shared budget)\n"
                 f"- Estimated global AI spend this month: "
                 f"**€{usage.global_monthly_cost_eur:.4f}**"
             )

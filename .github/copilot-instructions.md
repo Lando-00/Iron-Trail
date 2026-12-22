@@ -3,14 +3,13 @@
 Read [AGENTS.md](../AGENTS.md) and [CONTEXT.md](../CONTEXT.md) on the target branch.
 Check `git status -sb`, `git worktree list`, and `git branch -avv` before editing.
 Base new work on `main`, including beta changes.
-For Coach issue #3, use the existing `feature/coach-data-harness` checkout.
 Check the [branch handoff](../docs/agents/branch-handoff.md) against live refs.
 Never replace a local tip with its remote just because their names match.
 
 ## Run locally
 
 Use Python 3.12 in a virtual environment. For a fresh environment, run
-`python -m pip install -e ".[dev,local]"` on `main` or the Coach branch.
+`python -m pip install -e ".[dev,local]"` on `main`.
 Check `pyproject.toml` for the extras on your branch.
 
 Run `python -m streamlit run streamlit_app.py`. Use the synthetic CSV in
@@ -30,8 +29,8 @@ Do not deploy as part of local validation.
 - Use `iron_trail/ui.py` and `theme.py` for shared presentation.
   Keep Vault writes explicit in `vault_notes.py`.
 - Distinguish Coach review in `iron_trail/coach/summary.py` from chat in
-  `iron_trail/coach/chat.py`. On the Coach branch, read both `docs/adr/`
-  decisions before changing `answer_chat_turn` or `coach/queries/`.
+  `iron_trail/coach/chat.py`. Read the Coach decisions in `docs/adr/`
+  before changing `answer_chat_turn` or `coach/queries/`.
   Chat can request structured sets, never workout titles, descriptions, or notes.
 - For Samsung Health, start at `iron_trail/health/ingest.py` and run
   `python -m pytest -q tests/health`. Use only the synthetic ZIP in `data/sample/`.

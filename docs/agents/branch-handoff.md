@@ -3,8 +3,8 @@
 Use `main` for new work. [PR #17](https://github.com/Lando-00/Iron-Trail/pull/17)
 merged the beta and its four topic branches at `ec79190`. The Health
 integration preserves `334c530` and the agent guidance at `0e3462a`.
-Only the Coach line remains separate. Keep its linked checkout and unpublished
-commits until issue #3 lands. Do not recreate the historical branches below.
+For Coach, see the current decisions in `docs/adr/`. Do not recreate
+the historical branches below.
 
 ## Before consolidation
 
@@ -47,11 +47,9 @@ instead of model-written SQL. The model chooses a query, then answers from
 the results. The five queries cover history, PRs, sets, placement, and
 related exercises by movement pattern.
 
-The local Coach suite passed 393 tests at `f2e36a5`. The work is not complete.
-Start with #13, one repair attempt for malformed batches. Check #14 against
-the two-call path and the three-call repair path to preserve 15 questions
-per day. Finish #15 with a free-text exclusion test across all queries and
-update the deployment docs. Track #16 separately for the review prompt.
+The later Coach work added full-history lookups (#19), one repair attempt
+(#13), allowance checks (#14) and a privacy guard for all registered
+queries (#15). The review prompt correction (#16) is separate from chat.
 
 ## Refresh the snapshot
 
@@ -62,8 +60,6 @@ git ls-remote --symref origin HEAD 'refs/heads/*'
 git branch -avv
 git worktree list
 git branch --merged origin/main
-git branch --merged feature/coach-data-harness
-git log --oneline origin/feature/coach-data-harness..feature/coach-data-harness
 git rev-list --left-right --count main...origin/main
 gh issue list --state all
 gh pr list --state all

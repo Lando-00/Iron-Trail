@@ -62,18 +62,47 @@ def test_foundry_provider_uses_deployment_and_tracks_usage() -> None:
     assert provider.last_response_id == "completion-123"
 
 
-def test_foundry_provider_passes_reasoning_effort() -> None:
+def test_foundry_provider_uses_per_call_reasoning_effort_then_falls_back() -> None:
     client = FakeClient()
     provider = AzureFoundryProvider(
         endpoint="https://example.openai.azure.com",
-        deployment="gpt-5-mini",
+        deployment="gpt-5.6-luna",
         client=client,
-        reasoning_effort="minimal",
+        reasoning_effort="high",
     )
 
-    provider.chat([Message("user", "Format this synthetic object.")])
+    provider.chat(
+        [Message("user", "Select queries for this synthetic object.")],
+        reasoning_effort="low",
+    )
 
-    assert client.completions.kwargs["reasoning_effort"] == "minimal"
+    assert client.completions.kwargs["reasoning_effort"] == "low"
+
+    provider.chat([Message("user", "Coach from this synthetic object.")])
+
+    assert client.completions.kwargs["reasoning_effort"] == "high"
+    assert provider.reasoning_effort == "high"
+
+
+@pytest.mark.parametrize("reasoning_effort", ["minimal", "xhigh", "maximum", ""])
+def test_foundry_provider_rejects_unadopted_per_call_reasoning_effort(
+    reasoning_effort: str,
+) -> None:
+    client = FakeClient()
+    provider = AzureFoundryProvider(
+        endpoint="https://example.openai.azure.com",
+        deployment="gpt-5.6-luna",
+        client=client,
+        reasoning_effort="high",
+    )
+
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        provider.chat(
+            [Message("user", "Select queries for this synthetic object.")],
+            reasoning_effort=reasoning_effort,
+        )
+
+    assert client.completions.kwargs is None
 
 
 def test_foundry_provider_reads_cloud_controls_from_environment(
@@ -168,3 +197,23 @@ def test_foundry_provider_tracks_usage_before_empty_response_error() -> None:
     assert provider.last_usage == TokenUsage(111, 300)
     assert provider.last_request_id == "request-empty"
     assert provider.last_response_id == "completion-empty"
+
+
+@pytest.mark.parametrize(
+    ("configured_effort", "supported"),
+    [("high", True), ("low", True), ("minimal", False), ("", False)],
+)
+def test_per_call_effort_is_offered_only_where_the_model_accepts_it(
+    configured_effort: str, supported: bool
+) -> None:
+    """Support belongs to the model, not to this class. gpt-5 deployments pin
+    'minimal' because anything higher burns their whole output budget, and
+    Claude and gpt-4.1 have no such field at all."""
+    provider = AzureFoundryProvider(
+        endpoint="https://example.openai.azure.com",
+        deployment="a-deployment",
+        client=FakeClient(),
+        reasoning_effort=configured_effort,
+    )
+
+    assert provider.supports_reasoning_effort is supported

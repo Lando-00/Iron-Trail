@@ -209,6 +209,26 @@ review comes from the structured summary, never from the LLM. The
 rendered Markdown is composed as: frontmatter → **Stats** block (from
 data) → **Reflections** block (from LLM) → footer.
 
+### Ask Coach about your training history
+
+Ask "Which session had the most working-set volume?" and then "Show me
+the sets from that session, including warmups." You can also compare two
+lifts across date ranges or ask for monthly volume by primary muscle.
+Specify what "best" means, such as total volume, heaviest load or estimated
+1RM. Dates include both endpoints. Relative dates use the latest logged day.
+
+Coach can search the entire loaded export. Pandas ranks all matching sets
+or groups before returning up to 24 rows per `workouts` lookup. If a result
+is truncated, ask for a narrower date range. Volume and estimated 1RM count
+working sets only. Load in kg includes bodyweight adjustments. Session
+numbers refer to this export, and changing the data clears the conversation.
+The offline mock returns scripted examples, not live coaching.
+
+The hosted Coach estimates how many questions remain today. A fresh daily
+allowance covers 15 questions even if each needs a retry, subject to the
+monthly allowance and shared budget. A question only starts if there is room
+for the retry. Concurrent use can change the estimate.
+
 ### Installing the `/lift-review` slash command
 
 The extension is **optional** — the Streamlit Coach page works without
@@ -329,8 +349,11 @@ expander on the Overview page — add a row for each.
 - Users can export saved datasets or remove them from active IronTrail access.
   Deleted blobs can remain recoverable by privileged Azure operators for up to
   seven days.
-- Raw CSVs, raw heart-rate samples, free-text notes, and export files are not
-  sent to the hosted model. The Coach receives deterministic aggregates.
+- Coach chat sends the question, bounded conversation history, exercise
+  catalogue, summary and requested structured evidence, including individual
+  sets when needed. It excludes raw exports, raw heart-rate samples, workout
+  titles, descriptions and exercise notes. The separate Coach review summary
+  can include workout titles.
 - The cloud image does not contain the Copilot SDK or the owner's credentials.
 - Azure Monitor is enabled only when its connection string is provided; app
   code logs operational failures, not workout contents.

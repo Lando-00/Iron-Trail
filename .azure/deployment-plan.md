@@ -181,7 +181,7 @@ Container Apps Easy Auth
         v
 IronTrail Streamlit container (North Europe, min 0 / max 1)
         |                 |
-        | managed identity| aggregated summaries only
+        | managed identity| review summaries and structured chat evidence
         v                 v
 StorageV2             Microsoft Foundry (Sweden Central)
 Blob + Tables         gpt-5-mini DataZoneStandard
@@ -258,13 +258,17 @@ Table AiUsage: per-user daily/monthly counters and actual token usage
   development uses `DefaultAzureCredential`.
 - The project endpoint is configuration, not a secret. No API key is copied
   from the Foundry portal or committed; RBAC credentials are used.
-- Only deterministic aggregates and recovery summaries are sent to the model.
-  Raw CSVs, raw heart-rate samples, free-text workout notes, and health export
-  files are excluded.
+- Chat sends the question, bounded conversation history, exercise catalog,
+  summaries and requested structured evidence, including set details. It
+  excludes workout titles, descriptions and exercise notes. Review summaries
+  may include workout titles. Neither path sends raw CSVs, heart-rate samples
+  or health export files.
 - User-entered labels are treated as untrusted data, not model instructions.
 - Per user:
   - Up to 3 generated reviews per day and 30 per month.
-  - Up to 15 chat calls per day and 200 per month.
+  - `IRONTRAIL_CHAT_DAILY_LIMIT` defaults to 45 provider calls and
+    `IRONTRAIL_CHAT_MONTHLY_LIMIT` to 600. A question requires room for
+    three calls and normally uses two. Each call still checks the ledger.
   - Bounded input/output tokens and timeouts.
 - Global:
   - Estimated AI-spend hard cap of EUR 10/month.

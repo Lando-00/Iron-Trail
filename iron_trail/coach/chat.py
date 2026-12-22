@@ -1,149 +1,68 @@
-"""Multi-turn chat helper.
+"""The Coach chat turn.
 
-Builds the per-session context dict the chat provider uses to ground every
-reply, and provides helpers for running a conversation against any
-``Provider``.
+A turn normally takes two provider calls. The first receives the **orientation payload** —
+every exercise the user has logged with its movement pattern, plus headline
+stats — and replies with a batch of queries it wants run. Those queries execute
+in Pandas through the query surface, and their results go back to the model,
+which writes the answer.
 
-The context is deliberately generous. An early version sent only the last 30
-days, the top 8 lifts by e1RM, and a plateau list stripped of its PR values —
-so the coach answered most real questions with "that isn't in the loaded
-summary" even though the app had already computed the answer. Input is capped
-at 20k tokens, and a full context measures a small fraction of that, so the
-limit was never the constraint.
+The model chooses *which* query runs; it never authors the computation, so every
+figure it states was calculated by tested code. See ADR-0001.
+
+The previous design assembled one flat context dict *before* the model saw the
+question, from a keyword guess at which exercises were mentioned, so anything
+nobody pre-computed came back as "that isn't in the loaded summary".
 """
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import Any
 
 import pandas as pd
 
 from .. import analytics, metrics
-from .providers import Message
-from .providers.base import *  # noqa: F401,F403 — only here for protocol
+from ..usage_limits import LimitedProvider, UsagePolicy, estimate_tokens
 from . import prompts as _prompts
-
+from . import queries
+from .exercise_names import find_mentioned_exercises
+from .providers import Message, chat_with_effort
 
 MAX_HISTORY_TURNS = 8
 
-# Exercises named in a question get a full monthly history attached.
-_MAX_FOCUS_EXERCISES = 3
 _TREND_MONTHS = 6
-# The catalogue must stay bounded. A real 3.7-year export has 142 exercises;
-# sending detail for all of them measured 10,198 input tokens, which alone
-# exceeds the deployment's 10k tokens-per-minute quota and 429s every call.
-# Detail goes to the heaviest lifts; every other name is still listed cheaply
-# so the coach can tell what exists and never invents a lift.
-_MAX_CATALOG_DETAIL = 25
-_WORD = re.compile(r"[a-z0-9]+")
+# Headline stats only. Per-exercise detail is retrieved on demand now, so this
+# is a readability bound on the orientation payload, not a quota workaround —
+# every lift is still named in `exercises`, which is where the model draws its
+# query arguments from.
+_MAX_HEADLINE_LIFTS = 10
+
+# Query selection is mechanical; the coaching judgement is in the answer. Both
+# are ignored by providers that do not support per-call reasoning effort.
+SELECTION_EFFORT = "low"
+ANSWER_EFFORT = "high"
+
+_JSON_BLOCK = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
-def _words(text: str) -> list[str]:
-    return _WORD.findall(text.lower())
-
-
-def _singular(word: str) -> str:
-    return word[:-1] if len(word) > 3 and word.endswith("s") else word
-
-
-def find_mentioned_exercises(question: str, exercises: list[str]) -> list[str]:
-    """Exercises the question refers to, best match first.
-
-    Only strong matches count. A single shared generic word like "press" would
-    otherwise drag Leg Press into a question about the bench, and injecting the
-    wrong lift's history is worse than injecting none. A lone word is accepted
-    when it names the whole exercise ("squats") or when it appears in exactly
-    one exercise in this user's data ("bulgarians").
-    """
-    asked = {_singular(word) for word in _words(question)}
-    if not asked:
-        return []
-
-    stems: dict[str, set[str]] = {}
-    for exercise in exercises:
-        for word in _words(exercise):
-            stems.setdefault(_singular(word), set()).add(exercise)
-
-    scored: list[tuple[int, int, str]] = []
-    for exercise in exercises:
-        terms = {_singular(word) for word in _words(exercise)}
-        # Equipment words appear in most names and carry no signal on their own.
-        distinctive = terms - {"barbell", "dumbbell", "machine", "cable", "smith"}
-        distinctive = distinctive or terms
-        overlap = distinctive & asked
-        if not overlap:
-            continue
-        unique_hit = any(len(stems.get(word, ())) == 1 for word in overlap)
-        if len(overlap) < 2 and len(distinctive) > 1 and not unique_hit:
-            continue
-        scored.append((len(overlap), -len(distinctive), exercise))
-
-    if not scored:
-        return []
-
-    scored.sort(reverse=True)
-    best = scored[0][0]
-    return [exercise for score, _, exercise in scored[:_MAX_FOCUS_EXERCISES] if score == best]
-
-
-def _monthly_e1rm(df: pd.DataFrame, exercise: str, months: int) -> list[dict[str, Any]]:
-    sessions = metrics.per_session_top_e1rm(df, exercise)
-    if sessions.empty:
-        return []
-    sessions = sessions.copy()
-    sessions["month"] = pd.to_datetime(sessions["workout_date"]).dt.to_period("M")
-    grouped = (
-        sessions.groupby("month")
-        .agg(best_e1rm_kg=("e1rm_kg", "max"), sessions=("e1rm_kg", "size"))
-        .reset_index()
-        .tail(months)
+def _movement_patterns(df: pd.DataFrame) -> dict[str, str]:
+    if "movement_pattern" not in df.columns:
+        return {}
+    pairs = df[["exercise_title", "movement_pattern"]].dropna().drop_duplicates(
+        subset="exercise_title"
     )
-    return [
-        {
-            "month": str(row.month),
-            "best_e1rm_kg": round(float(row.best_e1rm_kg), 1),
-            "sessions": int(row.sessions),
-        }
-        for row in grouped.itertuples()
-    ]
+    return {str(row.exercise_title): str(row.movement_pattern) for row in pairs.itertuples()}
 
 
-def _exercise_detail(df: pd.DataFrame, exercise: str, today) -> dict[str, Any]:
-    status = analytics.plateau_status(df, exercise, today=today)
-    rows = df[(df["exercise_title"] == exercise) & df["is_working"]]
-    detail: dict[str, Any] = {
-        "exercise": exercise,
-        "monthly_best_e1rm": _monthly_e1rm(df, exercise, _TREND_MONTHS),
-    }
-    if not rows.empty:
-        detail["total_sessions"] = int(rows["workout_id"].nunique())
-        detail["heaviest_weight_kg"] = round(float(rows["weight_kg_load"].max()), 1)
-        detail["last_performed"] = str(rows["workout_date"].max())
-    if status is not None:
-        detail.update(
-            {
-                "current_e1rm_kg": round(status.current_e1rm, 1),
-                "all_time_best_e1rm_kg": round(status.all_time_max_e1rm, 1),
-                "last_pr_date": str(status.last_pr_date) if status.last_pr_date else None,
-                "days_since_pr": status.days_since_pr,
-                "status": status.status,
-            }
-        )
-    return detail
+def build_orientation_payload(df: pd.DataFrame) -> dict:
+    """What the Coach knows before it asks for anything.
 
-
-def build_chat_context(
-    df: pd.DataFrame,
-    question: str | None = None,
-    history: list[tuple[str, str]] | None = None,
-) -> dict:
-    """Grounding context for one chat turn.
-
-    When ``question`` names an exercise, that exercise's full history is
-    attached so questions like "what's my best, and the trend" are answerable.
-    Follow-ups rarely repeat the name ("and what's the trend?"), so the most
-    recently discussed lift is carried over from ``history``.
+    Every logged exercise appears by name with its movement pattern. That is a
+    hard requirement rather than a budget-permitting nicety: it is the
+    vocabulary the model draws query arguments from, and the guarantee that it
+    never invents a lift the user does not do.
     """
     if df.empty:
         return {"empty": True}
@@ -156,15 +75,19 @@ def build_chat_context(
     working = win[win["is_working"]] if not win.empty else win
     sessions = win.drop_duplicates("workout_id")
 
-    # Detail for the heaviest lifts, names only for the rest — the full list
-    # keeps the coach honest about what does and does not exist.
-    all_names = metrics.exercise_list(df)
-    catalog: list[dict[str, Any]] = []
+    all_names = queries.logged_exercises(df)
+    patterns = _movement_patterns(df)
+    exercises = [
+        {"exercise": name, "movement_pattern": patterns.get(name, "unmapped")}
+        for name in all_names
+    ]
+
+    strongest: list[dict[str, Any]] = []
     for exercise in all_names:
         status = analytics.plateau_status(df, exercise, today=today)
         if status is None:
             continue
-        catalog.append(
+        strongest.append(
             {
                 "exercise": exercise,
                 "all_time_best_e1rm_kg": round(status.all_time_max_e1rm, 1),
@@ -173,10 +96,7 @@ def build_chat_context(
                 "status": status.status,
             }
         )
-    catalog.sort(key=lambda item: -item["all_time_best_e1rm_kg"])
-    detailed = catalog[:_MAX_CATALOG_DETAIL]
-    detailed_names = {item["exercise"] for item in detailed}
-    other_names = [name for name in all_names if name not in detailed_names]
+    strongest.sort(key=lambda item: -item["all_time_best_e1rm_kg"])
 
     # Volume by muscle over the last 90 days.
     muscle_volume: list[dict[str, Any]] = []
@@ -237,54 +157,232 @@ def build_chat_context(
         if item.status in ("plateaued", "regressing") and item.all_time_max_e1rm >= 40
     ][:10]
 
-    context: dict[str, Any] = {
+    return {
         "today": today.isoformat(),
         "history_starts": str(df["workout_date"].min()),
         "lifetime_sessions": int(df["workout_id"].nunique()),
         "lifetime_volume_kg": round(float(working_all["volume_kg"].sum()), 1),
-        "session_count_30d": int(len(sessions)),
+        "session_count_30d": len(sessions),
         "total_volume_kg_30d": float(working["volume_kg"].sum()) if not working.empty else 0.0,
         "current_streak_days": metrics.current_streak(df, today=today),
         "longest_streak_days": metrics.longest_streak(df),
         "monthly_totals": monthly,
-        "exercise_catalog": detailed,
-        "other_exercises_logged": other_names,
+        "exercises": exercises,
+        "primary_muscles": sorted(df["primary_muscle"].dropna().unique().tolist()),
+        "strongest_lifts": strongest[:_MAX_HEADLINE_LIFTS],
         "muscle_volume_90d": muscle_volume,
         "weekly_push_pull": push_pull,
         "plateau_watch": plateau_brief,
     }
 
-    if question:
-        exercises = all_names
-        focus = find_mentioned_exercises(question, exercises)
-        if not focus and history:
-            # "and what's the trend?" refers to whatever was last discussed.
-            for _, content in reversed(history[-6:]):
-                focus = find_mentioned_exercises(content, exercises)
-                if focus:
-                    break
-        if focus:
-            context["focus_exercises"] = [
-                _exercise_detail(df, exercise, today) for exercise in focus
-            ]
 
-    return context
+def parse_query_batch(reply: str) -> list[dict] | None:
+    """The query batch the model asked for, or None if the reply was prose.
+
+    Models wrap JSON in commentary and fences often enough that a strict parse
+    would spend a repair round on cosmetics.
+    """
+    candidates: list[str] = [match.group(1) for match in _JSON_BLOCK.finditer(reply)]
+    start = reply.find("{")
+    end = reply.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(reply[start : end + 1])
+
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except (ValueError, RecursionError):
+            continue
+        if (
+            isinstance(parsed, Mapping)
+            and isinstance(parsed.get("queries"), list)
+            and all(isinstance(item, Mapping) for item in parsed["queries"])
+        ):
+            return parsed["queries"]
+    return None
 
 
-def build_chat_messages(
-    history: list[tuple[str, str]],
+def _last_discussed_exercise(
+    question: str, history: Sequence[tuple[str, str]], exercises: list[str]
+) -> str | None:
+    matches = find_mentioned_exercises(question, exercises)
+    if not matches:
+        for _, content in reversed(list(history)[-6:]):
+            matches = find_mentioned_exercises(content, exercises)
+            if matches:
+                break
+    return matches[0] if len(matches) == 1 else None
+
+
+def _apply_carry_over(
+    requests: list[dict],
+    question: str,
+    history: Sequence[tuple[str, str]],
+    exercises: list[str],
+) -> list[dict]:
+    """Fill an omitted exercise argument from the conversation.
+
+    "and the trend?" names no lift, and a model that drops the argument would
+    otherwise earn an invalid_argument error for a question a reader would find
+    perfectly clear.
+    """
+    inherited: str | None = None
+    filled: list[dict] = []
+    for request in requests:
+        raw = request.get("arguments", {})
+        if request.get("query") == "workouts" or not isinstance(raw, Mapping):
+            filled.append(request)
+            continue
+        arguments = dict(raw)
+        named = arguments.get("exercise")
+        if not (isinstance(named, str) and named.strip()):
+            if inherited is None:
+                inherited = _last_discussed_exercise(question, history, exercises)
+            if inherited is not None:
+                arguments["exercise"] = inherited
+        filled.append({"query": request.get("query"), "arguments": arguments})
+    return filled
+
+
+def _history_messages(history: Sequence[tuple[str, str]]) -> list[Message]:
+    capped = list(history)[-(MAX_HISTORY_TURNS * 2):]
+    return [
+        Message(role=role, content=content)  # type: ignore[arg-type]
+        for role, content in capped
+        if role in ("user", "assistant")
+    ]
+
+
+def build_selection_messages(
+    orientation: dict,
+    history: Sequence[tuple[str, str]],
     user_input: str,
-    context: dict,
+) -> list[Message]:
+    messages: list[Message] = [
+        Message(
+            role="system",
+            content=_prompts.chat_selection_prompt(
+                orientation, queries.menu(), queries.MAX_BATCH_SIZE
+            ),
+        )
+    ]
+    messages.extend(_history_messages(history))
+    messages.append(Message(role="user", content=user_input))
+    return messages
+
+
+def build_answer_messages(
+    orientation: dict,
+    results: list[dict],
+    history: Sequence[tuple[str, str]],
+    user_input: str,
     personality: str = "default",
 ) -> list[Message]:
-    """history is a list of (role, content) tuples where role is 'user' or 'assistant'."""
-    msgs: list[Message] = [
-        Message(role="system", content=_prompts.chat_system_prompt(context, personality)),
+    messages: list[Message] = [
+        Message(
+            role="system",
+            content=_prompts.chat_answer_prompt(orientation, results, personality),
+        )
     ]
-    capped = history[-(MAX_HISTORY_TURNS * 2):]
-    for role, content in capped:
-        if role not in ("user", "assistant"):
+    messages.extend(_history_messages(history))
+    messages.append(Message(role="user", content=user_input))
+    return messages
+
+
+def _bounded_answer(
+    orientation: dict, results: list[dict], turns: list[tuple[str, str]],
+    question: str, personality: str, remaining: int,
+) -> list[Message]:
+    """Reduce returned evidence, never the sets used for the computation."""
+    while True:
+        messages = build_answer_messages(orientation, results, turns, question, personality)
+        if estimate_tokens(messages) < remaining:
+            return messages
+        reducible = [
+            entry["result"] for entry in results
+            if entry.get("query") == "workouts" and len(entry.get("result", {}).get("rows", [])) > 1
+        ]
+        if reducible:
+            largest = max(reducible, key=lambda result: len(result["rows"]))
+            largest["rows"] = largest["rows"][:len(largest["rows"]) // 2]
+            largest["truncated"] = True
             continue
-        msgs.append(Message(role=role, content=content))  # type: ignore[arg-type]
-    msgs.append(Message(role="user", content=user_input))
-    return msgs
+        return build_answer_messages(orientation, [{
+            "error": {"code": "evidence_too_large",
+                      "message": "Results omitted. Ask for fewer lookups or a narrower window."}
+        }], turns, question, personality)
+
+
+def answer_chat_turn(
+    df: pd.DataFrame,
+    user_input: str,
+    *,
+    provider: Any,
+    history: Sequence[tuple[str, str]] | None = None,
+    personality: str = "default",
+    timeout: float = 180.0,
+) -> str:
+    """One Coach chat turn, from question to answer text.
+
+    Retry a malformed selection once. If neither reply contains a query
+    batch, answer from orientation alone.
+    """
+    turns = list(history or [])[-(MAX_HISTORY_TURNS * 2):]
+    orientation = build_orientation_payload(df)
+
+    policy = provider.policy if isinstance(provider, LimitedProvider) else UsagePolicy()
+    budget = policy.max_input_tokens
+    # Leave room for the repair instruction and at least one row per lookup.
+    while True:
+        messages = build_selection_messages(orientation, turns, user_input)
+        base_answer = build_answer_messages(orientation, [], turns, user_input, personality)
+        if 2 * estimate_tokens(messages) + estimate_tokens(base_answer) + 2000 < budget:
+            break
+        if not turns:
+            return (
+                "The exercise catalogue and question exceed the Coach input budget. "
+                "No lookup ran."
+            )
+        turns = turns[2:]
+    if isinstance(provider, LimitedProvider):
+        provider.check_chat_headroom()
+    budget -= estimate_tokens(messages)
+    selection = chat_with_effort(
+        provider,
+        messages,
+        timeout=timeout,
+        reasoning_effort=SELECTION_EFFORT,
+    )
+
+    requested = parse_query_batch(selection)
+    if requested is None:
+        repair = Message(
+            role="system",
+            content=(
+                "Your previous reply could not be parsed as a JSON query batch. "
+                "Try again using the required format.\n\n" + messages[0].content
+            ),
+        )
+        messages = [repair, *messages[1:]]
+        budget -= estimate_tokens(messages)
+        selection = chat_with_effort(
+            provider,
+            messages,
+            timeout=timeout,
+            reasoning_effort=SELECTION_EFFORT,
+        )
+        requested = parse_query_batch(selection)
+
+    results: list[dict] = []
+    if requested:
+        requested = _apply_carry_over(
+            requested, user_input, turns, queries.logged_exercises(df)
+        )
+        results = queries.run_batch(df, requested)
+
+    return chat_with_effort(
+        provider,
+        _bounded_answer(orientation, results, turns, user_input, personality, budget),
+        timeout=timeout,
+        reasoning_effort=ANSWER_EFFORT,
+    )

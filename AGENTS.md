@@ -6,8 +6,7 @@ making a change.
 
 ## Operating rules
 
-- Base new work on `main`, including Azure changes. For ongoing Coach work
-  on issue #3, use the existing `feature/coach-data-harness` checkout.
+- Base new work on `main`, including Azure and Coach changes.
 - There is no CI. `pytest` and `ruff` runs are local-only validation gates.
   Ruff has a pre-existing non-zero baseline of errors across the repo — check
   that files you touched don't add new violations rather than mass-reformatting

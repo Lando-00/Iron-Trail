@@ -7,6 +7,7 @@ from typing import Any
 
 from ... import runtime
 from ...cloud_storage import azure_credential
+from .. import models
 from . import Message, TokenUsage
 
 
@@ -60,7 +61,32 @@ class AzureFoundryProvider:
         self.last_request_id: str | None = None
         self.last_response_id: str | None = None
 
-    def chat(self, messages: list[Message], *, timeout: float = 120.0) -> str:
+    @property
+    def supports_reasoning_effort(self) -> bool:
+        """Whether this deployment's effort may be varied per call.
+
+        Support is a property of the model, not of this class. Claude and the
+        gpt-4.1 models have no such field at all, and the gpt-5 models pin
+        'minimal' because anything higher burns their whole output budget and
+        returns no assistant text. Both are configured with an effort this
+        provider must not override, so the deployment's own setting decides.
+        """
+        return (self.reasoning_effort or "") in models.PER_CALL_REASONING_EFFORTS
+
+    def chat(
+        self,
+        messages: list[Message],
+        *,
+        timeout: float = 120.0,
+        reasoning_effort: str | None = None,
+    ) -> str:
+        if reasoning_effort is not None:
+            reasoning_effort = reasoning_effort.strip()
+            if reasoning_effort not in models.PER_CALL_REASONING_EFFORTS:
+                supported = ", ".join(sorted(models.PER_CALL_REASONING_EFFORTS))
+                raise ValueError(
+                    f"reasoning_effort must be one of: {supported}; xhigh is not enabled"
+                )
         request_messages = [
             {"role": message.role, "content": message.content} for message in messages
         ]
@@ -73,8 +99,11 @@ class AzureFoundryProvider:
                 "messages": request_messages,
                 "max_completion_tokens": self.max_output_tokens,
             }
-            if self.reasoning_effort:
-                request["reasoning_effort"] = self.reasoning_effort
+            effective_reasoning_effort = (
+                self.reasoning_effort if reasoning_effort is None else reasoning_effort
+            )
+            if effective_reasoning_effort:
+                request["reasoning_effort"] = effective_reasoning_effort
             response = self._client.with_options(timeout=timeout).chat.completions.create(
                 **request
             )
