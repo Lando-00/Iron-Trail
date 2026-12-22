@@ -24,7 +24,7 @@ from typing import Any
 import pandas as pd
 
 from .. import analytics, metrics
-from ..usage_limits import UsagePolicy, estimate_tokens
+from ..usage_limits import LimitedProvider, UsagePolicy, estimate_tokens
 from . import prompts as _prompts
 from . import queries
 from .exercise_names import find_mentioned_exercises
@@ -330,7 +330,8 @@ def answer_chat_turn(
     turns = list(history or [])[-(MAX_HISTORY_TURNS * 2):]
     orientation = build_orientation_payload(df)
 
-    budget = UsagePolicy().max_input_tokens
+    policy = provider.policy if isinstance(provider, LimitedProvider) else UsagePolicy()
+    budget = policy.max_input_tokens
     # Leave room for the repair instruction and at least one row per lookup.
     while True:
         messages = build_selection_messages(orientation, turns, user_input)
@@ -343,6 +344,8 @@ def answer_chat_turn(
                 "No lookup ran."
             )
         turns = turns[2:]
+    if isinstance(provider, LimitedProvider):
+        provider.check_chat_headroom()
     budget -= estimate_tokens(messages)
     selection = chat_with_effort(
         provider,

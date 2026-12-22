@@ -475,13 +475,16 @@ with tabs[3]:
             f"€{chat_model.output_eur_per_million:.2f} out per 1M tokens)"
         )
         try:
-            usage = _get_usage_limiter().snapshot(auth.current_user().user_id)
+            limiter = _get_usage_limiter()
+            usage = limiter.snapshot(auth.current_user().user_id)
         except UsageRepositoryError:
             st.warning("Usage counters are temporarily unavailable.")
         else:
             st.markdown(
                 f"- Reviews today/month: **{usage.review_daily} / {usage.review_monthly}**\n"
-                f"- Chat calls today/month: **{usage.chat_daily} / {usage.chat_monthly}**\n"
+                f"- Estimated chat questions remaining today: "
+                f"**{usage.chat_questions_remaining(limiter.policy)}** "
+                "(subject to the shared budget)\n"
                 f"- Estimated global AI spend this month: "
                 f"**€{usage.global_monthly_cost_eur:.4f}**"
             )

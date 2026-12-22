@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pandas as pd
 import pytest
@@ -17,8 +17,10 @@ from iron_trail.usage_limits import (
     InMemoryUsageRepository,
     LimitedProvider,
     UsageLimiter,
+    UsageLimitExceeded,
     UsagePolicy,
     estimate_tokens,
+    token_cost_eur,
 )
 
 
@@ -193,6 +195,87 @@ class Script(MockProvider):
 
 def plans(*arguments: dict) -> str:
     return json.dumps({"queries": [{"query": "workouts", "arguments": a} for a in arguments]})
+
+
+def test_fifteen_repaired_questions_bill_only_actual_usage(history, monkeypatch):
+    monkeypatch.delenv("IRONTRAIL_CHAT_DAILY_LIMIT", raising=False)
+    monkeypatch.delenv("IRONTRAIL_CHAT_MONTHLY_LIMIT", raising=False)
+    limiter = UsageLimiter(InMemoryUsageRepository(), UsagePolicy.from_environment())
+    script = Script(["bad", plans({}), "Done."] * 15)
+    script.last_usage = TokenUsage(input_tokens=123, output_tokens=45)
+    provider = LimitedProvider(script, limiter, "synthetic", CallKind.CHAT)
+    for _ in range(15):
+        assert chat.answer_chat_turn(history, "Volume?", provider=provider) == "Done."
+    with pytest.raises(UsageLimitExceeded):
+        chat.answer_chat_turn(history, "Volume?", provider=provider)
+    usage = limiter.snapshot("synthetic")
+    assert len(script.calls) == usage.chat_daily == 45
+    assert usage.global_monthly_cost_eur == pytest.approx(45 * token_cost_eur(123, 45, limiter.policy))
+
+
+def test_question_estimate_resets_by_user_and_month(history):
+    now = datetime(2026, 12, 31, tzinfo=UTC)
+    policy = UsagePolicy(chat_monthly=4)
+    limiter = UsageLimiter(InMemoryUsageRepository(), policy, clock=lambda: now)
+    script = Script([plans({}), "Done."])
+    provider = LimitedProvider(script, limiter, "one", CallKind.CHAT)
+    chat.answer_chat_turn(history, "Volume?", provider=provider)
+    assert len(script.calls) == 2
+    assert limiter.snapshot("one").chat_questions_remaining(policy) == 0
+    assert limiter.snapshot("two").chat_questions_remaining(policy) == 1
+    now = datetime(2027, 1, 1, tzinfo=UTC)
+    assert limiter.snapshot("one").chat_questions_remaining(policy) == 1
+    fresh = LimitedProvider(Script(["bad", plans({}), "Done."]), limiter, "one", CallKind.CHAT)
+    assert chat.answer_chat_turn(history, "Volume?", provider=fresh) == "Done."
+    assert limiter.snapshot("one").chat_monthly == 3
+
+
+def test_shared_budget_still_stops_an_answer_after_a_billed_selection(history):
+    policy = UsagePolicy(global_monthly_cost_eur=0.01)
+    limiter = UsageLimiter(InMemoryUsageRepository(), policy)
+    script = Script([plans({}), "Must not be called."])
+    script.last_usage = TokenUsage(input_tokens=100, output_tokens=5000)
+    provider = LimitedProvider(script, limiter, "one", CallKind.CHAT)
+    with pytest.raises(UsageLimitExceeded, match="budget"):
+        chat.answer_chat_turn(history, "Volume?", provider=provider)
+    assert len(script.calls) == 1
+    assert limiter.snapshot("two").global_monthly_cost_eur == pytest.approx(
+        token_cost_eur(100, 5000, policy)
+    )
+
+
+@pytest.mark.parametrize("remaining", [0, 1, 2])
+@pytest.mark.parametrize("period", ["chat_daily", "chat_monthly"])
+def test_chat_requires_repair_headroom_including_pending_calls(history, remaining, period):
+    policy = UsagePolicy(**{period: remaining + 1})
+    limiter = UsageLimiter(InMemoryUsageRepository(), policy)
+    limiter.reserve("synthetic", CallKind.CHAT, input_tokens=1)
+    script = Script([plans({}), "Done."])
+    provider = LimitedProvider(script, limiter, "synthetic", CallKind.CHAT)
+    with pytest.raises(UsageLimitExceeded):
+        chat.answer_chat_turn(history, "Volume?", provider=provider)
+    assert not script.calls
+    assert limiter.snapshot("synthetic").chat_daily == 1
+
+
+@pytest.mark.parametrize("name", sorted(queries.registry()))
+def test_every_registered_query_keeps_workout_free_text_out_of_chat(name):
+    frame = ingest.load_and_clean(config.SAMPLE_CSV, body_weight_kg=84.0)
+    for field in ("title", "description", "exercise_notes"):
+        frame[field] = f"PRIVATE-CANARY-{field}"
+    args = {
+        arg.name: "Bench Press (Barbell)"
+        for arg in queries.registry()[name].arguments if arg.required and arg.kind == "exercise"
+    }
+    if name == "workouts":
+        args["group_by"] = ["set"]
+    batch = json.dumps({"queries": [{"query": name, "arguments": args}]})
+    script = Script(["bad", batch, "Done."])
+    chat.answer_chat_turn(frame, "Check this exercise.", provider=script)
+    (result,) = script.evidence()
+    assert result["query"] == name and "result" in result
+    assert len(script.calls) == 3
+    assert all("PRIVATE-CANARY" not in msg.content for call in script.calls for msg in call)
 
 
 def test_comparison_and_trend_reach_the_answer_without_history_narrowing(history):

@@ -204,4 +204,3 @@ def chat_answer_prompt(
         f"QUERY RESULTS JSON:\n```json\n{results_json}\n```\n\n"
         f"ORIENTATION JSON:\n```json\n{orientation_json}\n```\n"
     )
-

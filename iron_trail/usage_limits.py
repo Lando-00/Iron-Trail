@@ -41,8 +41,8 @@ class UsageRepositoryError(RuntimeError):
 class UsagePolicy:
     review_daily: int = 3
     review_monthly: int = 30
-    chat_daily: int = 15
-    chat_monthly: int = 200
+    chat_daily: int = 45
+    chat_monthly: int = 600
     max_input_tokens: int = 20_000
     max_output_tokens: int = 1_200
     global_monthly_cost_eur: float = 10.0
@@ -65,9 +65,9 @@ class UsagePolicy:
             review_monthly=runtime.env_int(
                 "IRONTRAIL_REVIEW_MONTHLY_LIMIT", 30, minimum=1
             ),
-            chat_daily=runtime.env_int("IRONTRAIL_CHAT_DAILY_LIMIT", 15, minimum=1),
+            chat_daily=runtime.env_int("IRONTRAIL_CHAT_DAILY_LIMIT", cls.chat_daily, minimum=1),
             chat_monthly=runtime.env_int(
-                "IRONTRAIL_CHAT_MONTHLY_LIMIT", 200, minimum=1
+                "IRONTRAIL_CHAT_MONTHLY_LIMIT", cls.chat_monthly, minimum=1
             ),
             max_input_tokens=runtime.env_int(
                 "IRONTRAIL_AI_MAX_INPUT_TOKENS", 20_000, minimum=1
@@ -112,6 +112,11 @@ class UsageSnapshot:
     chat_daily: int
     chat_monthly: int
     global_monthly_cost_eur: float
+
+    def chat_questions_remaining(self, policy: UsagePolicy) -> int:
+        """Conservative estimate: selection, optional repair, and answer."""
+        remaining = min(policy.chat_daily - self.chat_daily, policy.chat_monthly - self.chat_monthly)
+        return max(0, remaining // 3)
 
 
 class UsageRepository(Protocol):
@@ -387,7 +392,8 @@ class InMemoryUsageRepository:
         now: datetime,
     ) -> UsageEvent:
         with self._lock:
-            active, expired = _partition_active(list(self.events.values()), now)
+            month_events = [item for item in self.events.values() if item.month == event.month]
+            active, expired = _partition_active(month_events, now)
             for item in expired:
                 self.events.pop(item.reservation_id, None)
             _enforce_limits(active, event, policy)
@@ -550,6 +556,13 @@ class LimitedProvider:
             else limiter.policy
         )
         self.last_usage: TokenUsage | None = None
+
+    def check_chat_headroom(self) -> None:
+        # Concurrent requests can change this snapshot. Every call still reserves separately.
+        if not self.limiter.snapshot(self.user_id).chat_questions_remaining(self.policy):
+            raise UsageLimitExceeded(
+                "Not enough daily or monthly Coach allowance remains for a full question."
+            )
 
     @property
     def supports_reasoning_effort(self) -> bool:
