@@ -70,9 +70,10 @@ bounded dashboard views, and optional Markdown writeback to an Obsidian Vault.
   mode.
 - Real workout data is private and must remain outside Git. Synthetic sample
   data is the safe public-demo fixture.
-- The **Coach chat allowance** is counted in questions, not in provider calls.
-  One question the user asks is one unit of allowance, however many calls
-  answering it happens to take.
+- The **Coach chat allowance** estimates remaining questions using the smaller
+  of the daily and monthly call balances, divided by three and rounded down.
+  A turn needs room for selection, optional repair and an answer. Only actual
+  calls are billed. Concurrent requests and the shared budget can reduce availability.
 - Numeric facts come from deterministic computation over the training data;
   the LLM supplies reflections and prose, not authoritative measurements. This
   holds for Coach review and Coach chat alike.

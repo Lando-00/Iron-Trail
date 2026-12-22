@@ -224,6 +224,11 @@ working sets only. Load in kg includes bodyweight adjustments. Session
 numbers refer to this export, and changing the data clears the conversation.
 The offline mock returns scripted examples, not live coaching.
 
+The hosted Coach estimates how many questions remain today. A fresh daily
+allowance covers 15 questions even if each needs a retry, subject to the
+monthly allowance and shared budget. A question only starts if there is room
+for the retry. Concurrent use can change the estimate.
+
 ### Installing the `/lift-review` slash command
 
 The extension is **optional** — the Streamlit Coach page works without
